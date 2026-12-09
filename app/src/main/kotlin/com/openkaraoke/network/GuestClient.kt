@@ -76,7 +76,7 @@ class GuestClient(
 
     fun send(message: ClientToHost): Boolean {
         if (!isConnected || output == null) return false
-        val frame = NetworkProtocol.encodeFrame(message)
+        val frame = NetworkProtocol.encodeFrame(ClientToHost.serializer(), message)
         return try {
             output!!.writeInt(frame.size)
             output!!.write(frame)

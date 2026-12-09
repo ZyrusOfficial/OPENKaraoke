@@ -71,7 +71,7 @@ class HostServer(
     }
 
     fun broadcast(message: HostToClient) {
-        val frame = NetworkProtocol.encodeFrame(message)
+        val frame = NetworkProtocol.encodeFrame(HostToClient.serializer(), message)
         val disconnected = mutableListOf<String>()
         clients.forEach { (id, handler) ->
             if (!handler.send(frame)) {

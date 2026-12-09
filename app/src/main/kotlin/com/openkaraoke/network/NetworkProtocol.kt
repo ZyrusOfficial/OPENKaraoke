@@ -2,6 +2,7 @@ package com.openkaraoke.network
 
 import com.openkaraoke.model.ClientToHost
 import com.openkaraoke.model.HostToClient
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -13,8 +14,8 @@ import kotlinx.serialization.json.Json
 object NetworkProtocol {
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun <T : ClientToHost> encodeFrame(message: T): ByteArray {
-        val jsonBytes = json.encodeToString(ClientToHost.serializer(), message).toByteArray()
+    fun <T> encodeFrame(serializer: KSerializer<T>, message: T): ByteArray {
+        val jsonBytes = json.encodeToString(serializer, message).toByteArray()
         val length = jsonBytes.size
         val frame = ByteArray(4 + length)
         frame[0] = (length ushr 24).toByte()

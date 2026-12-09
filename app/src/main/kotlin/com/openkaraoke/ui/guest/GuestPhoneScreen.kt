@@ -5,12 +5,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.openkaraoke.model.*
+import com.openkaraoke.network.HostServer
 import com.openkaraoke.ui.components.QrBadge
 import com.openkaraoke.ui.theme.OpenKaraokeTheme
 
@@ -191,6 +195,9 @@ fun MicTab(modifier: Modifier = Modifier) {
 /** Controls tab - volume slider, skip, pause, show/hide QR */
 @Composable
 fun ControlsTab(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val ipAddress by remember { mutableStateOf(HostServer.getHostIpAddress(context) ?: "0.0.0.0") }
+    val qrData = "http://$ipAddress:8080/join"
     var isQrVisible by remember { mutableStateOf(false) }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -236,7 +243,7 @@ fun ControlsTab(modifier: Modifier = Modifier) {
 
         if (isQrVisible) {
             Spacer(modifier = Modifier.height(16.dp))
-            QrBadge(data = "http://192.168.1.100:8080/join", sizeDp = 120.dp)
+            QrBadge(data = qrData, sizeDp = 120.dp)
         }
     }
 }

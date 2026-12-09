@@ -3,10 +3,15 @@ package com.openkaraoke.ui.tv
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.openkaraoke.model.*
+import com.openkaraoke.network.HostServer
 import com.openkaraoke.ui.components.QrBadge
 import com.openkaraoke.ui.theme.TvTheme
 
@@ -20,6 +25,10 @@ fun TvScreen(
     showQr: Boolean = true,
     onQrToggled: (Boolean) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val ipAddress by remember { mutableStateOf(HostServer.getHostIpAddress(context) ?: "0.0.0.0") }
+    val qrData = "http://$ipAddress:8080/join"
+
     TvTheme {
         Column(
             modifier = Modifier
@@ -147,7 +156,7 @@ fun TvScreen(
                         horizontalArrangement = Arrangement.Center
                     ) {
                         QrBadge(
-                            data = "http://192.168.1.100:8080/join",
+                            data = qrData,
                             sizeDp = 80.dp
                         )
                     }

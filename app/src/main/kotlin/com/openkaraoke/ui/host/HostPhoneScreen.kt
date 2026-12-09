@@ -5,10 +5,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.openkaraoke.model.*
+import com.openkaraoke.network.HostServer
 import com.openkaraoke.ui.components.QrBadge
 import com.openkaraoke.ui.theme.OpenKaraokeTheme
 
@@ -27,6 +32,10 @@ fun HostPhoneScreen(
     onRemoveSong: (Int) -> Unit = {},
     onMoveSongUp: (Int) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val ipAddress by remember { mutableStateOf(HostServer.getHostIpAddress(context) ?: "0.0.0.0") }
+    val qrData = "http://$ipAddress:8080/join"
+
     OpenKaraokeTheme {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
@@ -85,7 +94,7 @@ fun HostPhoneScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         QrBadge(
-                            data = "http://192.168.1.100:8080/join",
+                            data = qrData,
                             sizeDp = 120.dp
                         )
                         Text(
