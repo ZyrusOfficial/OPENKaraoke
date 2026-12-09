@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OPENKaraoke</string>
+
+    <!-- Host / TV -->
+    <string name="waiting_for_guests">Waiting for guests…</string>
+    <string name="scan_to_join">Scan to join</string>
+    <string name="show_qr">Show QR</string>
+    <string name="hide_qr">Hide QR</string>
+    <string name="tv_now_playing">Now playing</string>
+    <string name="tv_up_next">Up next</string>
+    <string name="tv_add_song">Add a song!</string>
+    <string name="tv_connected_guests">Connected guests</string>
+    <string name="tv_no_song">No song playing</string>
+    <string name="remote_play_pause">Play / Pause</string>
+    <string name="remote_skip">Skip</string>
+    <string name="remote_volume">Volume</string>
+    <string name="remote_queue">Queue</string>
+    <string name="remote_remove">Remove</string>
+    <string name="remote_move_up">Move up</string>
+
+    <!-- Guest -->
+    <string name="tab_songs">Songs</string>
+    <string name="tab_mic">Mic</string>
+    <string name="tab_controls">Controls</string>
+    <string name="search_hint">Search songs (karaoke results boosted)</string>
+    <string name="button_add">Add</string>
+    <string name="added_confirmation">Added to queue</string>
+    <string name="mic_off">Mic off</string>
+    <string name="mic_on">Mic on</string>
+    <string name="mic_tap_to_start">Tap to start mic</string>
+    <string name="mic_tap_to_stop">Tap to stop mic</string>
+    <string name="mic_level">Mic level</string>
+    <string name="controls_volume">Volume</string>
+    <string name="controls_skip">Skip</string>
+    <string name="controls_pause">Pause</string>
+
+    <!-- Common -->
+    <string name="host">Host</string>
+    <string name="guest">Guest</string>
+    <string name="added_by">Added by %s</string>
+    <string name="channel">Channel</string>
+    <string name="unknown_channel">Unknown channel</string>
+    <string name="error_permission_mic">Microphone permission required</string>
+    <string name="error_network">Network error</string>
+</resources>

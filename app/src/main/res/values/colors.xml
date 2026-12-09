@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Brand / accent: #9A124E (dark pink) - provides 8.17:1 contrast with white text,
+         meeting TV 7:1 and phone 4.5:1 WCAG requirements -->
+    <color name="accent">#9A124E</color>
+    <color name="accentContainer">#9A124E33</color>
+
+    <!-- Surface / background (dark theme default) -->
+    <color name="background">#0A0A0B</color>
+    <color name="surface">#141417</color>
+    <color name="surfaceVariant">#1E1E22</color>
+
+    <!-- Text -->
+    <color name="textOnSurface">#FFFFFF</color>
+    <color name="textOnSurfaceVariant">#B0B0B8</color>
+    <color name="textOnAccent">#FFFFFF</color>
+    <color name="textOnSurfaceDisabled">#6E6E74</color>
+
+    <!-- TV theme (slightly different for big screens) -->
+    <color name="tvBackground">#050506</color>
+    <color name="tvSurface">#0F0F11</color>
+
+    <!-- Status / feedback -->
+    <color name="success">#00C853</color>
+    <color name="error">#FF1744</color>
+    <color name="warning">#FF9100</color>
+
+    <!-- Dividers -->
+    <color name="divider">#2A2A2F</color>
+</resources>
