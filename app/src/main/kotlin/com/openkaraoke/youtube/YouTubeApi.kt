@@ -3,6 +3,7 @@ package com.openkaraoke.youtube
 import com.openkaraoke.model.Song
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -26,23 +27,54 @@ class YouTubeApi(private val apiKey: String) {
 
     private val baseUrl = "https://www.googleapis.com/youtube/v3"
 
+    fun hasKey(): Boolean = apiKey.isNotBlank()
+
     suspend fun search(
         query: String,
         maxResults: Int = 25,
         preferredChannels: Set<String> = emptySet()
     ): List<YouTubeVideo> {
-        val karaokeQuery = if (query.contains("karaoke", ignoreCase = true)) query else "$query karaoke"
-        val url = "$baseUrl/search?part=snippet&type=video&q=$karaokeQuery&maxResults=$maxResults&key=$apiKey"
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+
+        // Allow pasting any YouTube link or 11-char video ID even without an API key
+        extractVideoId(trimmed)?.let { directId ->
+            return listOf(
+                YouTubeVideo(
+                    videoId = directId,
+                    title = "YouTube Video ($directId)",
+                    channel = "Direct YouTube Link",
+                    thumbnailUrl = "https://i.ytimg.com/vi/$directId/mqdefault.jpg"
+                )
+            )
+        }
+
+        if (!hasKey()) {
+            throw IllegalStateException("YouTube Data API v3 key is not configured.")
+        }
+
+        val karaokeQuery = if (trimmed.contains("karaoke", ignoreCase = true)) trimmed else "$trimmed karaoke"
+        val url = "$baseUrl/search".toHttpUrl().newBuilder()
+            .addQueryParameter("part", "snippet")
+            .addQueryParameter("type", "video")
+            .addQueryParameter("videoEmbeddable", "true")
+            .addQueryParameter("q", karaokeQuery)
+            .addQueryParameter("maxResults", maxResults.toString())
+            .addQueryParameter("key", apiKey.trim())
+            .build()
 
         val request = Request.Builder().url(url).build()
 
         return withContext(Dispatchers.IO) {
             val response = client.newCall(request).execute()
             try {
-                if (!response.isSuccessful) {
-                    throw RuntimeException("YouTube API error: ${response.code}")
-                }
                 val body = response.body?.string() ?: "{}"
+                if (!response.isSuccessful) {
+                    val apiMsg = runCatching {
+                        JSONObject(body).optJSONObject("error")?.optString("message")
+                    }.getOrNull()
+                    throw RuntimeException(apiMsg ?: "YouTube API error: ${response.code}")
+                }
                 parseSearchResponse(body, preferredChannels)
             } finally {
                 response.close()
@@ -50,10 +82,9 @@ class YouTubeApi(private val apiKey: String) {
         }
     }
 
-    private fun parseSearchResponse(jsonBody: String, preferredChannels: Set<String>): List<YouTubeVideo> {
+    internal fun parseSearchResponse(jsonBody: String, preferredChannels: Set<String>): List<YouTubeVideo> {
         val root = JSONObject(jsonBody)
-        val items = root.optJSONArray("items")
-        if (items == null) return emptyList()
+        val items = root.optJSONArray("items") ?: return emptyList()
 
         val videos = mutableListOf<YouTubeVideo>()
         for (i in 0 until items.length()) {
@@ -63,11 +94,13 @@ class YouTubeApi(private val apiKey: String) {
             val videoId = idObj.optString("videoId", "")
             if (videoId.isEmpty()) continue
 
-            val title = snippet.optString("title", "Unknown title")
-            val channel = snippet.optString("channelTitle", "Unknown channel")
+            val title = decodeHtmlEntities(snippet.optString("title", "Unknown title"))
+            val channel = decodeHtmlEntities(snippet.optString("channelTitle", "Unknown channel"))
             val channelId = snippet.optString("channelId", "")
             val thumb = snippet.optJSONObject("thumbnails")?.optJSONObject("medium")?.optString("url", "")
+                ?.takeIf { it.isNotEmpty() }
                 ?: snippet.optJSONObject("thumbnails")?.optJSONObject("default")?.optString("url", "")
+                ?: "https://i.ytimg.com/vi/$videoId/mqdefault.jpg"
 
             videos.add(
                 YouTubeVideo(
@@ -80,33 +113,67 @@ class YouTubeApi(private val apiKey: String) {
             )
         }
 
-        return rankVideos(videos, preferredChannels)
-    }
-
-    /**
-     * Rank search results:
-     * 1. Videos with "karaoke" or "#karaoke" in title rank higher
-     * 2. Videos from preferred (frequently used) channels rank higher
-     * 3. Original YouTube order preserved within each tier
-     */
-    private fun rankVideos(videos: List<YouTubeVideo>, preferredChannels: Set<String>): List<YouTubeVideo> {
-        return videos.sortedWith(
-            compareBy<YouTubeVideo> {
-                // Tier 0: preferred channels first
-                if (preferredChannels.contains(it.channelId)) 0 else 1
-            }.thenBy {
-                // Tier 1: "karaoke" or "#karaoke" in title
-                val titleLower = it.title.lowercase()
-                if (titleLower.contains("karaoke") || titleLower.contains("#karaoke")) 0 else 1
-            }.thenBy {
-                // Tier 2: original order (stable sort keeps original order)
-                0
-            }
-        )
+        return SearchRanker.rank(videos, preferredChannels)
     }
 
     fun videoUrl(videoId: String): String = "https://www.youtube.com/watch?v=$videoId"
     fun embedUrl(videoId: String): String = "https://www.youtube.com/embed/$videoId?enablejsapi=1&origin=*"
+
+    companion object {
+        private val YOUTUBE_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
+        private val URL_REGEX = Regex(
+            "(?:youtube\\.com/(?:watch\\?.*v=|embed/|shorts/|live/)|youtu\\.be/)([A-Za-z0-9_-]{11})"
+        )
+
+        fun extractVideoId(input: String): String? {
+            val trimmed = input.trim()
+            if (YOUTUBE_ID_REGEX.matches(trimmed)) return trimmed
+            return URL_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+        }
+
+        fun decodeHtmlEntities(text: String): String {
+            return text
+                .replace("&amp;", "&")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+        }
+
+        val sampleKaraokeSongs: List<Song> = listOf(
+            Song(
+                videoId = "fJ9rUzIMcZQ",
+                title = "Queen - Bohemian Rhapsody (Karaoke)",
+                channel = "Karaoke Classics",
+                thumbnailUrl = "https://i.ytimg.com/vi/fJ9rUzIMcZQ/mqdefault.jpg"
+            ),
+            Song(
+                videoId = "dQw4w9WgXcQ",
+                title = "Never Gonna Give You Up (Karaoke Version)",
+                channel = "Sing King Karaoke",
+                thumbnailUrl = "https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg"
+            ),
+            Song(
+                videoId = "JGwWNGJdvx8",
+                title = "Ed Sheeran - Shape of You (Karaoke)",
+                channel = "Sing King Karaoke",
+                thumbnailUrl = "https://i.ytimg.com/vi/JGwWNGJdvx8/mqdefault.jpg"
+            ),
+            Song(
+                videoId = "4NRXx6U8ABQ",
+                title = "The Weeknd - Blinding Lights (Karaoke)",
+                channel = "Karafun Karaoke",
+                thumbnailUrl = "https://i.ytimg.com/vi/4NRXx6U8ABQ/mqdefault.jpg"
+            ),
+            Song(
+                videoId = "RgKAFK5djSk",
+                title = "See You Again - Wiz Khalifa ft. Charlie Puth (Karaoke)",
+                channel = "Karaoke Hits",
+                thumbnailUrl = "https://i.ytimg.com/vi/RgKAFK5djSk/mqdefault.jpg"
+            )
+        )
+    }
 }
 
 data class YouTubeVideo(

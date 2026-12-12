@@ -1,57 +1,82 @@
 package com.openkaraoke.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
+object StagePalette {
+    val Obsidian = Color(0xFF09090E)
+    val Surface = Color(0xFF13131C)
+    val SurfaceElevated = Color(0xFF1C1C28)
+    val Border = Color(0xFF2B2B3C)
+    val RoseAccent = Color(0xFFE11D62)
+    val RoseDark = Color(0xFF9A124E)
+    val Gold = Color(0xFFF59E0B)
+    val Emerald = Color(0xFF10B981)
+    val CrimsonError = Color(0xFFFF3B5C)
+    val TextPrimary = Color(0xFFFFFFFF)
+    val TextSecondary = Color(0xFFB4B4C6)
+    val TextMuted = Color(0xFF7A7A8E)
+}
+
 val OpenKaraokeColors = darkColorScheme(
-    primary = 0xFF9A124E.toInt(),
-    primaryContainer = 0x339A124E.toInt(),
-    background = 0xFF0A0A0B.toInt(),
-    surface = 0xFF141417.toInt(),
-    surfaceVariant = 0xFF1E1E22.toInt(),
-    onPrimary = 0xFFFFFFFF.toInt(),
-    onBackground = 0xFFFFFFFF.toInt(),
-    onSurface = 0xFFFFFFFF.toInt(),
-    onSurfaceVariant = 0xFFB0B0B8.toInt(),
-    error = 0xFFFF1744.toInt(),
+    primary = StagePalette.RoseAccent,
+    onPrimary = StagePalette.TextPrimary,
+    primaryContainer = Color(0x33E11D62),
+    onPrimaryContainer = Color(0xFFFFD9E3),
+    secondary = StagePalette.Gold,
+    onSecondary = Color(0xFF1A1200),
+    background = StagePalette.Obsidian,
+    onBackground = StagePalette.TextPrimary,
+    surface = StagePalette.Surface,
+    onSurface = StagePalette.TextPrimary,
+    surfaceVariant = StagePalette.SurfaceElevated,
+    onSurfaceVariant = StagePalette.TextSecondary,
+    outline = StagePalette.Border,
+    outlineVariant = StagePalette.Border,
+    error = StagePalette.CrimsonError,
+    onError = StagePalette.TextPrimary,
 )
 
 val TvColors = darkColorScheme(
-    primary = 0xFF9A124E.toInt(),
-    primaryContainer = 0x339A124E.toInt(),
-    background = 0xFF050506.toInt(),
-    surface = 0xFF0F0F11.toInt(),
-    surfaceVariant = 0xFF1A1A1E.toInt(),
-    onPrimary = 0xFFFFFFFF.toInt(),
-    onBackground = 0xFFFFFFFF.toInt(),
-    onSurface = 0xFFFFFFFF.toInt(),
-    onSurfaceVariant = 0xFFB0B0B8.toInt(),
-    error = 0xFFFF1744.toInt(),
+    primary = StagePalette.RoseAccent,
+    onPrimary = StagePalette.TextPrimary,
+    primaryContainer = Color(0x33E11D62),
+    onPrimaryContainer = Color(0xFFFFD9E3),
+    secondary = StagePalette.Gold,
+    onSecondary = Color(0xFF1A1200),
+    background = Color(0xFF050508),
+    onBackground = StagePalette.TextPrimary,
+    surface = Color(0xFF0F0F16),
+    onSurface = StagePalette.TextPrimary,
+    surfaceVariant = Color(0xFF181822),
+    onSurfaceVariant = StagePalette.TextSecondary,
+    outline = StagePalette.Border,
+    outlineVariant = StagePalette.Border,
+    error = StagePalette.CrimsonError,
+    onError = StagePalette.TextPrimary,
 )
 
 @Composable
 fun OpenKaraokeTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) OpenKaraokeColors else lightColorScheme(
-        primary = 0xFF9A124E.toInt(),
-        background = 0xFFFFFFFF.toInt(),
-        surface = 0xFFF5F5F5.toInt(),
-    )
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = OpenKaraokeColors,
         typography = Typography(
-            displayLarge = TextStyle(fontSize = 48.sp, fontWeight = FontWeight.Bold),
-            displayMedium = TextStyle(fontSize = 36.sp, fontWeight = FontWeight.Bold),
-            titleLarge = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold),
-            titleMedium = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Medium),
-            bodyLarge = TextStyle(fontSize = 16.sp),
-            bodyMedium = TextStyle(fontSize = 14.sp),
-            labelLarge = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+            displayLarge = TextStyle(fontSize = 36.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),
+            displayMedium = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold),
+            titleLarge = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold),
+            titleMedium = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+            bodyLarge = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Normal),
+            bodyMedium = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Normal),
+            bodySmall = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Normal),
+            labelLarge = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
         ),
         content = content
     )
@@ -61,16 +86,15 @@ fun OpenKaraokeTheme(
 fun TvTheme(
     content: @Composable () -> Unit
 ) {
-    val colorScheme = TvColors
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = TvColors,
         typography = Typography(
             displayLarge = TextStyle(fontSize = 56.sp, fontWeight = FontWeight.Bold),
             displayMedium = TextStyle(fontSize = 48.sp, fontWeight = FontWeight.Bold),
-            // TV titles must be 48sp+ per UI STYLE spec
+            // TV titles 48sp+ for 10-foot viewing
             titleLarge = TextStyle(fontSize = 48.sp, fontWeight = FontWeight.Bold),
-            titleMedium = TextStyle(fontSize = 48.sp, fontWeight = FontWeight.Bold),
-            // TV other text must be 28sp+ per UI STYLE spec
+            titleMedium = TextStyle(fontSize = 36.sp, fontWeight = FontWeight.SemiBold),
+            // TV body text 28sp+
             bodyLarge = TextStyle(fontSize = 28.sp),
             bodyMedium = TextStyle(fontSize = 28.sp),
             labelLarge = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Medium),

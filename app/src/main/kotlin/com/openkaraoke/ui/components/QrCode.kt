@@ -1,37 +1,46 @@
 package com.openkaraoke.ui.components
 
-import androidx.compose.foundation.Canvas
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
-import com.google.zxing.common.BitMatrix
 import com.google.zxing.qrcode.QRCodeWriter
-import java.util.*
-import kotlin.math.roundToInt
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 
 /**
- * Renders a QR code for the given data (e.g. "http://192.168.1.50:8080/join").
- * Uses zxing-android-embedded for encoding, drawn on a Compose Canvas.
- *
- * If zxing is not available, falls back to a text-only display of the data.
+ * Renders a crisp, scannable QR code using a cached ImageBitmap (single GPU draw).
  */
 @Composable
 fun QrCode(
     data: String,
-    sizeDp: Dp = 240.dp,
+    sizeDp: Dp = 200.dp,
     onError: (Throwable) -> Unit = {}
 ) {
-    val qrMatrix = remember(data) {
+    val qrBitmap: ImageBitmap? = remember(data) {
         try {
-            generateQrMatrix(data)
+            generateQrBitmap(data)
         } catch (e: Exception) {
             onError(e)
             null
@@ -39,75 +48,85 @@ fun QrCode(
     }
 
     Box(
-        modifier = Modifier.size(sizeDp).background(Color.White),
+        modifier = Modifier
+            .size(sizeDp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White)
+            .padding(10.dp),
         contentAlignment = Alignment.Center
     ) {
-        if (qrMatrix != null) {
-            val moduleSize = (sizeDp.toPx() / qrMatrix.width).roundToInt().toFloat()
-            Canvas(
-                modifier = Modifier.size(sizeDp)
-            ) {
-                drawQrMatrix(qrMatrix, moduleSize)
-            }
+        if (qrBitmap != null) {
+            Image(
+                bitmap = qrBitmap,
+                contentDescription = "QR code for $data",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.FillBounds,
+                filterQuality = FilterQuality.None
+            )
         } else {
             Text(
                 text = data,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = Color.Black,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(16.dp)
+                modifier = Modifier.padding(8.dp)
             )
         }
     }
 }
 
-private fun generateQrMatrix(data: String): BitMatrix {
-    val writer = QRCodeWriter()
-    val hints = HashMap<EncodeHintType, Any>()
-    hints[EncodeHintType.CHARACTER_SET] = "UTF-8"
-    hints[EncodeHintType.ERROR_CORRECTION] = com.google.zxing.qrcode.decoder.ErrorCorrectionLevel.M
-    return writer.encode(data, BarcodeFormat.QR_CODE, 400, 400, hints)
-}
-
-private fun DrawScope.drawQrMatrix(matrix: BitMatrix, moduleSize: Float) {
-    val black = Color(0xFF000000)
+private fun generateQrBitmap(data: String): ImageBitmap {
+    val hints = mapOf(
+        EncodeHintType.CHARACTER_SET to "UTF-8",
+        EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
+        EncodeHintType.MARGIN to 0
+    )
+    val matrix = QRCodeWriter().encode(data, BarcodeFormat.QR_CODE, 0, 0, hints)
     val width = matrix.width
     val height = matrix.height
+    val pixels = IntArray(width * height)
     for (y in 0 until height) {
+        val offset = y * width
         for (x in 0 until width) {
-            if (matrix.get(x, y)) {
-                drawRect(
-                    color = black,
-                    topLeft = androidx.compose.ui.geometry.Offset(x * moduleSize, y * moduleSize),
-                    size = androidx.compose.ui.size(moduleSize, moduleSize)
-                )
-            }
+            pixels[offset + x] = if (matrix.get(x, y)) AndroidColor.BLACK else AndroidColor.WHITE
         }
     }
+    val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    bmp.setPixels(pixels, 0, width, 0, 0, width, height)
+    return bmp.asImageBitmap()
 }
 
 /**
- * Simple borderless card wrapper used for the TV QR badge.
+ * Rounded card wrapper used for QR badges on Phone and TV.
  */
 @Composable
 fun QrBadge(
     data: String,
-    sizeDp: Dp = 80.dp
+    sizeDp: Dp = 140.dp,
+    label: String? = null,
+    modifier: Modifier = Modifier
 ) {
-    Column(
-        modifier = Modifier
-            .size(sizeDp)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape = CircleShape)
-            .padding(4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+    Surface(
+        modifier = modifier
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp)),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant
     ) {
-        QrCode(data = data, sizeDp = (sizeDp - 16.dp), onError = {})
-        Text(
-            text = "Scan",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1
-        )
+        Column(
+            modifier = Modifier.padding(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            QrCode(data = data, sizeDp = sizeDp)
+            if (!label.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
     }
 }

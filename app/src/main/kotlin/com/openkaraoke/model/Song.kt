@@ -40,36 +40,62 @@ data class Guest(
 data class RoomState(
     val roomId: String,
     val hostName: String = "Host",
+    val hostIp: String = "",
+    val hostPort: Int = 8080,
     val guests: List<Guest> = emptyList(),
     val queue: List<QueueItem> = emptyList(),
     val currentSong: Song? = null,
     val isPlaying: Boolean = false,
     val currentPositionMs: Long = 0,
+    val volume: Float = 0.8f,
     val qrVisible: Boolean = true,
+    val hasYouTubeApiKey: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
-    fun guestCount: Int = guests.size
+    val guestCount: Int
+        get() = guests.size
 }
 
 @Serializable
 sealed class ClientToHost {
+    @Serializable
     data class Join(val guestName: String, val guestId: String) : ClientToHost()
+    @Serializable
+    data class Leave(val guestId: String) : ClientToHost()
+    @Serializable
     data class AddSong(val song: Song, val guestId: String) : ClientToHost()
+    @Serializable
     data class RemoveSong(val position: Int, val guestId: String) : ClientToHost()
+    @Serializable
     data class MoveSong(val fromPosition: Int, val toPosition: Int, val guestId: String) : ClientToHost()
+    @Serializable
     data class PlayPause(val guestId: String) : ClientToHost()
+    @Serializable
     data class Skip(val guestId: String) : ClientToHost()
+    @Serializable
     data class SetVolume(val level: Float, val guestId: String) : ClientToHost()
+    @Serializable
     data class MicToggle(val isOn: Boolean, val guestId: String) : ClientToHost()
+    @Serializable
     data class MicAudio(val data: ByteArray, val guestId: String) : ClientToHost()
+    @Serializable
     data class RequestQr(val guestId: String) : ClientToHost()
+    @Serializable
+    data class SearchSongs(val query: String, val requestId: String, val guestId: String) : ClientToHost()
 }
 
 @Serializable
 sealed class HostToClient {
+    @Serializable
     data class Joined(val guestId: String, val roomState: RoomState) : HostToClient()
+    @Serializable
     data class RoomStateUpdate(val roomState: RoomState) : HostToClient()
+    @Serializable
     data class SongAdded(val song: Song, val addedBy: String) : HostToClient()
+    @Serializable
+    data class SearchResults(val requestId: String, val songs: List<Song>, val error: String? = null) : HostToClient()
+    @Serializable
     data class Error(val message: String) : HostToClient()
+    @Serializable
     data class AudioConfig(val sampleRate: Int, val channelConfig: Int) : HostToClient()
 }

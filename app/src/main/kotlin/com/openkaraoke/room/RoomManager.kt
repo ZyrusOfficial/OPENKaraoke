@@ -1,0 +1,199 @@
+package com.openkaraoke.room
+
+import com.openkaraoke.model.Guest
+import com.openkaraoke.model.QueueItem
+import com.openkaraoke.model.RoomState
+import com.openkaraoke.model.Song
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.UUID
+
+/**
+ * Thread-safe single source of truth for the host's karaoke room state.
+ * Manages connected guests, song queue, current playback, volume, and QR visibility.
+ */
+class RoomManager(
+    roomId: String = UUID.randomUUID().toString().take(6).uppercase(),
+    hostName: String = "Host"
+) {
+    private val lock = Any()
+    private val clientToGuestId = mutableMapOf<String, String>()
+
+    private val _state = MutableStateFlow(
+        RoomState(
+            roomId = roomId,
+            hostName = hostName
+        )
+    )
+    val state: StateFlow<RoomState> = _state.asStateFlow()
+
+    fun updateHostInfo(hostIp: String, hostPort: Int, hasYouTubeApiKey: Boolean): RoomState = synchronized(lock) {
+        updateState {
+            copy(
+                hostIp = hostIp,
+                hostPort = hostPort,
+                hasYouTubeApiKey = hasYouTubeApiKey
+            )
+        }
+    }
+
+    fun joinGuest(clientId: String, guestId: String, guestName: String): RoomState = synchronized(lock) {
+        val cleanName = guestName.trim().ifEmpty { "Guest" }
+        val cleanId = guestId.trim().ifEmpty { UUID.randomUUID().toString() }
+        clientToGuestId[clientId] = cleanId
+
+        updateState {
+            val existingIndex = guests.indexOfFirst { it.id == cleanId }
+            val updatedGuests = if (existingIndex >= 0) {
+                guests.toMutableList().apply {
+                    this[existingIndex] = this[existingIndex].copy(name = cleanName)
+                }
+            } else {
+                guests + Guest(id = cleanId, name = cleanName)
+            }
+            copy(guests = updatedGuests)
+        }
+    }
+
+    fun leaveGuest(guestId: String): RoomState = synchronized(lock) {
+        clientToGuestId.entries.removeIf { it.value == guestId }
+        updateState {
+            copy(guests = guests.filterNot { it.id == guestId })
+        }
+    }
+
+    fun disconnectClient(clientId: String): RoomState? = synchronized(lock) {
+        val guestId = clientToGuestId.remove(clientId) ?: return null
+        updateState {
+            copy(guests = guests.filterNot { it.id == guestId })
+        }
+    }
+
+    fun addSong(song: Song, addedByName: String? = null): RoomState = synchronized(lock) {
+        val resolvedSong = if (!addedByName.isNullOrBlank()) {
+            song.withAddedBy(addedByName)
+        } else {
+            song
+        }
+        updateState {
+            if (currentSong == null) {
+                copy(
+                    currentSong = resolvedSong,
+                    isPlaying = true
+                )
+            } else {
+                val nextPos = queue.size
+                copy(
+                    queue = queue + QueueItem(song = resolvedSong, position = nextPos)
+                )
+            }
+        }
+    }
+
+    fun guestNameFor(guestId: String): String? = synchronized(lock) {
+        _state.value.guests.firstOrNull { it.id == guestId }?.name
+    }
+
+    fun removeSong(position: Int): RoomState = synchronized(lock) {
+        updateState {
+            val remaining = queue.filterNot { it.position == position }
+                .mapIndexed { idx, item -> item.copy(position = idx) }
+            copy(queue = remaining)
+        }
+    }
+
+    fun moveSong(fromPosition: Int, toPosition: Int): RoomState = synchronized(lock) {
+        updateState {
+            if (fromPosition !in queue.indices || toPosition !in queue.indices || fromPosition == toPosition) {
+                return@updateState this
+            }
+            val mutable = queue.toMutableList()
+            val item = mutable.removeAt(fromPosition)
+            mutable.add(toPosition, item)
+            val reindexed = mutable.mapIndexed { idx, q -> q.copy(position = idx) }
+            copy(queue = reindexed)
+        }
+    }
+
+    fun moveSongUp(position: Int): RoomState = moveSong(position, (position - 1).coerceAtLeast(0))
+
+    fun togglePlayPause(): RoomState = synchronized(lock) {
+        updateState {
+            if (currentSong == null && queue.isNotEmpty()) {
+                val next = queue.first().song
+                val rest = queue.drop(1).mapIndexed { idx, item -> item.copy(position = idx) }
+                copy(currentSong = next, queue = rest, isPlaying = true)
+            } else if (currentSong != null) {
+                copy(isPlaying = !isPlaying)
+            } else {
+                this
+            }
+        }
+    }
+
+    fun setPlaying(playing: Boolean): RoomState = synchronized(lock) {
+        updateState {
+            if (currentSong == null) copy(isPlaying = false) else copy(isPlaying = playing)
+        }
+    }
+
+    fun skipOrNext(): RoomState = synchronized(lock) {
+        updateState {
+            val next = queue.firstOrNull()?.song
+            val rest = if (queue.isNotEmpty()) {
+                queue.drop(1).mapIndexed { idx, item -> item.copy(position = idx) }
+            } else {
+                emptyList()
+            }
+            copy(
+                currentSong = next,
+                queue = rest,
+                isPlaying = next != null,
+                currentPositionMs = 0
+            )
+        }
+    }
+
+    fun setVolume(level: Float): RoomState = synchronized(lock) {
+        val clamped = level.coerceIn(0f, 1f)
+        updateState { copy(volume = clamped) }
+    }
+
+    fun setMicState(guestId: String, isOn: Boolean): RoomState = synchronized(lock) {
+        updateState {
+            val updatedGuests = guests.map { guest ->
+                if (guest.id == guestId) guest.copy(isMicOn = isOn) else guest
+            }
+            copy(guests = updatedGuests)
+        }
+    }
+
+    fun setQrVisible(visible: Boolean): RoomState = synchronized(lock) {
+        updateState { copy(qrVisible = visible) }
+    }
+
+    fun toggleQrVisible(): RoomState = synchronized(lock) {
+        updateState { copy(qrVisible = !qrVisible) }
+    }
+
+    fun reset(): RoomState = synchronized(lock) {
+        clientToGuestId.clear()
+        val current = _state.value
+        val fresh = RoomState(
+            roomId = UUID.randomUUID().toString().take(6).uppercase(),
+            hostName = current.hostName,
+            hostIp = current.hostIp,
+            hostPort = current.hostPort,
+            hasYouTubeApiKey = current.hasYouTubeApiKey
+        )
+        _state.value = fresh
+        fresh
+    }
+
+    private inline fun updateState(transform: RoomState.() -> RoomState): RoomState {
+        val updated = _state.value.transform().copy(updatedAt = System.currentTimeMillis())
+        _state.value = updated
+        return updated
+    }
+}

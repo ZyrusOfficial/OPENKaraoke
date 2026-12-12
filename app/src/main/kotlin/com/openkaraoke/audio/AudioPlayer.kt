@@ -5,13 +5,13 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
-import kotlinx.coroutines.*
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 
 /**
  * Plays incoming mic audio from guests on the host.
  *
- * Echo prevention: the host mixes guest mic audio into the same output stream
- * as the media player. The guest's local mic monitoring is DISABLED — guests
+ * Echo prevention: the guest's local mic monitoring is DISABLED — guests
  * do not hear their own mic through their own speaker, which eliminates
  * the primary echo source. Bluetooth audio output is handled automatically
  * by AudioTrack when a Bluetooth device is connected.
@@ -23,53 +23,79 @@ class AudioPlayer(private val context: Context) {
     private val audioFormat = AudioFormat.ENCODING_PCM_16BIT
 
     private var audioTrack: AudioTrack? = null
+    @Volatile
     private var isPlaying = false
     private var playThread: Thread? = null
+    private var currentVolume = 0.8f
 
-    private val audioQueue = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
+    private val audioQueue = LinkedBlockingQueue<ByteArray>(32)
 
     fun start() {
         if (isPlaying) return
-        val bufferSize = AudioTrack.getMinBufferSize(sampleRate, channelConfig, audioFormat)
-        audioTrack = AudioTrack(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build(),
-            AudioFormat.Builder()
-                .setSampleRate(sampleRate)
-                .setChannelMask(channelConfig)
-                .setEncoding(audioFormat)
-                .build(),
-            bufferSize,
-            AudioTrack.MODE_STREAM,
-            AudioManager.AUDIO_SESSION_ID_GENERATE
-        )
-        audioTrack!!.play()
+        val minBuf = AudioTrack.getMinBufferSize(sampleRate, channelConfig, audioFormat)
+        val bufferSize = maxOf(minBuf, 4096)
+
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(channelConfig)
+                    .setEncoding(audioFormat)
+                    .build()
+            )
+            .setBufferSizeInBytes(bufferSize)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+
+        track.setVolume(currentVolume)
+        track.play()
+        audioTrack = track
         isPlaying = true
+
         playThread = Thread {
-            val buffer = ByteArray(4096)
             while (isPlaying) {
-                val frame = audioQueue.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS)
-                if (frame != null) {
-                    audioTrack!!.write(frame, 0, frame.size)
+                try {
+                    val frame = audioQueue.poll(100, TimeUnit.MILLISECONDS)
+                    if (frame != null && isPlaying) {
+                        audioTrack?.write(frame, 0, frame.size)
+                    }
+                } catch (_: InterruptedException) {
+                    break
                 }
             }
+        }.apply {
+            name = "OpenKaraoke-AudioPlayer"
+            isDaemon = true
+            start()
         }
-        playThread!!.isDaemon = true
-        playThread!!.start()
     }
 
     fun writeFrame(pcm: ByteArray) {
-        if (isPlaying) {
+        if (!isPlaying) return
+        if (!audioQueue.offer(pcm)) {
+            // Drop oldest frame to preserve low latency instead of accumulating delay
+            audioQueue.poll()
             audioQueue.offer(pcm)
         }
+    }
+
+    fun setVolume(volume: Float) {
+        currentVolume = volume.coerceIn(0f, 1f)
+        try {
+            audioTrack?.setVolume(currentVolume)
+        } catch (_: Exception) {}
     }
 
     fun stop() {
         isPlaying = false
         playThread?.interrupt()
-        playThread?.join(1000)
+        try { playThread?.join(1000) } catch (_: InterruptedException) {}
         playThread = null
         try { audioTrack?.stop() } catch (_: Exception) {}
         try { audioTrack?.release() } catch (_: Exception) {}
