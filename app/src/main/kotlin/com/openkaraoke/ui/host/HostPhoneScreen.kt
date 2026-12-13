@@ -57,6 +57,7 @@ fun HostPhoneScreen(
     tvOutputModeLabel: String = "",
     forceMirroredStage: Boolean = false,
     displayDiagnostics: String = "",
+    videoError: String? = null,
     onToggleOutputMode: () -> Unit = {},
     onShowStage: () -> Unit = {},
     searchQuery: String = "",
@@ -387,7 +388,8 @@ fun HostPhoneScreen(
                 item {
                     NowPlayingCard(
                         song = roomState.currentSong,
-                        isPlaying = roomState.isPlaying
+                        isPlaying = roomState.isPlaying,
+                        videoError = videoError
                     )
                 }
 
@@ -525,7 +527,8 @@ fun HostPhoneScreen(
 @Composable
 private fun NowPlayingCard(
     song: Song?,
-    isPlaying: Boolean
+    isPlaying: Boolean,
+    videoError: String? = null
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -593,6 +596,16 @@ private fun NowPlayingCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (videoError != null) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Playback problem: $videoError — skip to the next song.",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     val meta = buildString {
                         append(song.channel)
                         if (!song.addedBy.isNullOrBlank()) {

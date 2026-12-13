@@ -42,13 +42,22 @@ fun TvScreen(
     roomState: RoomState = RoomState(roomId = "DEMO"),
     showQr: Boolean = roomState.qrVisible,
     enablePlayer: Boolean = true,
-    onVideoEnded: () -> Unit = {}
+    onVideoEnded: () -> Unit = {},
+    videoError: String? = null,
+    onVideoError: (String) -> Unit = {}
 ) {
     val hostIp = roomState.hostIp.ifBlank { "0.0.0.0" }
     val qrData = "http://$hostIp:${roomState.hostPort}/join"
     val showQrBadge = showQr || roomState.guestCount == 0
 
     TvTheme {
+        // The stage is designed for a 16:9 TV. When it is shown on a phone screen
+        // (host console open, in-app preview, or a mirrored dongle) the available
+        // space is usually taller than 16:9, which used to squash the whole layout.
+        // Centring the stage in a true 16:9 box keeps every element — video
+        // included — at its intended proportions, with black bars absorbing the
+        // difference.
+        SixteenNineStage(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -194,8 +203,24 @@ fun TvScreen(
                                         isPlaying = roomState.isPlaying,
                                         volume = roomState.volume,
                                         onVideoEnded = onVideoEnded,
+                                        onVideoError = onVideoError,
                                         modifier = Modifier.fillMaxSize()
                                     )
+                                } else if (videoError != null) {
+                                    // The player is owned elsewhere (external display);
+                                    // surface its failure here instead of a black box.
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(24.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = videoError,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = StagePalette.TextSecondary
+                                        )
+                                    }
                                 }
 
                                 // Lower-third Now Playing overlay
@@ -428,6 +453,7 @@ private fun TvQueueRow(index: Int, item: QueueItem) {
                     )
                 }
             }
+        }
         }
     }
 }

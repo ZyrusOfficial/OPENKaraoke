@@ -15,6 +15,7 @@ object AppContainer {
     private const val KEY_YT_API = "youtube_api_key"
     private const val KEY_GUEST_NAME = "guest_name"
     private const val KEY_LAST_HOST = "last_host_ip"
+    private const val KEY_FORCE_MIRRORED_STAGE = "force_mirrored_stage"
 
     private var micStreamer: MicStreamer? = null
     private var audioPlayer: AudioPlayer? = null
@@ -77,6 +78,25 @@ object AppContainer {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_LAST_HOST, "")
             .orEmpty()
+    }
+
+    /**
+     * The host's choice between drawing the stage on an external display and
+     * drawing it on the phone (needed when a dongle only mirrors the framebuffer).
+     * Remembered so the host does not have to re-pick after every restart.
+     */
+    fun setForceMirroredStage(context: Context, force: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_FORCE_MIRRORED_STAGE, force)
+            .apply()
+    }
+
+    fun isForceMirroredStage(context: Context): Boolean {
+        return context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_FORCE_MIRRORED_STAGE, false)
     }
 
     fun getMicStreamer(): MicStreamer {

@@ -113,6 +113,9 @@ class MainActivity : ComponentActivity() {
     /** Human-readable dump of what Android reports for displays — shown in host UI. */
     private var displayDiagnostics by mutableStateOf("")
 
+    /** Last playback failure from the TV stage, surfaced in the host console. */
+    private var videoError by mutableStateOf<String?>(null)
+
     // Guest state
     private var guestClient: GuestClient? = null
     private var guestRoomState by mutableStateOf(RoomState(roomId = "----"))
@@ -164,6 +167,7 @@ class MainActivity : ComponentActivity() {
         // Composables declared in onCreate closures capture these values.
         val activity = this
         savedApiKey = AppContainer.getSavedApiKey(this)
+        forceMirroredStage = AppContainer.isForceMirroredStage(this)
         guestName = AppContainer.getSavedGuestName(this)
         localIpAddress = HostServer.getHostIpAddress(this)
         val lastHost = AppContainer.getLastHost(this)
@@ -186,8 +190,10 @@ class MainActivity : ComponentActivity() {
                         },
                         forceMirroredStage = forceMirroredStage,
                         displayDiagnostics = displayDiagnostics,
+                        videoError = videoError,
                         onToggleOutputMode = {
                             forceMirroredStage = !forceMirroredStage
+                            AppContainer.setForceMirroredStage(activity, forceMirroredStage)
                             tvOutputMode =
                                 if (forceMirroredStage || !hasExternalTv) TvOutputMode.MIRRORED_STAGE
                                 else TvOutputMode.PRESENTATION
@@ -250,6 +256,12 @@ class MainActivity : ComponentActivity() {
 
                 // The stage/controls split and the forced landscape only apply to the
                 // mirrored-stage path; Presentation mode leaves the phone portrait.
+                // A playback failure belongs to one song; clear it when the song changes.
+                val currentVideoId = hostRoomState.currentSong?.videoId
+                LaunchedEffect(currentVideoId) {
+                    videoError = null
+                }
+
                 LaunchedEffect(tvOutputMode, showHostControlsSheet) {
                     if (appMode == AppMode.HOST) {
                         applyOrientationForTvOutput()
@@ -337,7 +349,12 @@ class MainActivity : ComponentActivity() {
                                 onVideoEnded = {
                                     val state = AppContainer.getRoomManager().skipOrNext()
                                     broadcastState(state)
-                                }
+                                },
+                                onVideoError = { message ->
+                                    videoError = message
+                                    Log.w(TAG, "Stage video error: $message")
+                                },
+                                videoError = videoError
                             )
                         } else {
                             hostConsole()
@@ -427,6 +444,7 @@ class MainActivity : ComponentActivity() {
         server.start()
 
         showHostControlsSheet = false
+        videoError = null
         setupExternalDisplays()
         appMode = AppMode.HOST
     }
