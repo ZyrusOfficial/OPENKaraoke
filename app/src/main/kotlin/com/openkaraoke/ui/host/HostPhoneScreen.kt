@@ -58,6 +58,8 @@ fun HostPhoneScreen(
     forceMirroredStage: Boolean = false,
     displayDiagnostics: String = "",
     videoError: String? = null,
+    autoAdvancePaused: Boolean = false,
+    onResumePlayback: () -> Unit = {},
     onToggleOutputMode: () -> Unit = {},
     onShowStage: () -> Unit = {},
     searchQuery: String = "",
@@ -389,8 +391,52 @@ fun HostPhoneScreen(
                     NowPlayingCard(
                         song = roomState.currentSong,
                         isPlaying = roomState.isPlaying,
-                        videoError = videoError
+                        videoError = videoError,
+                        playbackFailed = roomState.playbackFailed
                     )
+                }
+
+                if (autoAdvancePaused) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text(
+                                    text = "Playback keeps failing",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Several songs in a row could not play, so the queue has " +
+                                        "been held instead of being skipped through. Check this " +
+                                        "device's internet connection.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = onResumePlayback,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Resume")
+                                    }
+                                    OutlinedButton(
+                                        onClick = onSkip,
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Skip song")
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Queue Header + Add Song CTA
@@ -528,7 +574,8 @@ fun HostPhoneScreen(
 private fun NowPlayingCard(
     song: Song?,
     isPlaying: Boolean,
-    videoError: String? = null
+    videoError: String? = null,
+    playbackFailed: Boolean = false
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -599,7 +646,7 @@ private fun NowPlayingCard(
                     if (videoError != null) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = if (roomState.playbackFailed)
+                            text = if (playbackFailed)
                             "No playable version of this song — skip to the next one."
                         else
                             "Playback problem: $videoError — trying a fallback…",

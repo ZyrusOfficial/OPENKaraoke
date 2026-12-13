@@ -59,7 +59,6 @@ import com.openkaraoke.ui.theme.OpenKaraokeTheme
 import com.openkaraoke.ui.tv.LocalStageScreen
 import com.openkaraoke.ui.tv.TvScreen
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -119,6 +118,17 @@ class MainActivity : ComponentActivity() {
 
     /** True once the current song has been swapped for an alternate backing track. */
     private var fallbackSwapped by mutableStateOf(false)
+
+    /**
+     * Consecutive songs that failed to play at all. A dropped connection or a bad
+     * network moment can fail several songs in a row; if that keeps up we stop
+     * consuming the queue and pause automatic advance, so a flaky signal can never
+     * eat through a whole playlist.
+     */
+    private var consecutiveFailures by mutableStateOf(0)
+
+    /** Set when [consecutiveFailures] hits the limit: no more automatic skipping. */
+    private var autoAdvancePaused by mutableStateOf(false)
 
     // Guest state
     private var guestClient: GuestClient? = null
@@ -195,6 +205,12 @@ class MainActivity : ComponentActivity() {
                         forceMirroredStage = forceMirroredStage,
                         displayDiagnostics = displayDiagnostics,
                         videoError = videoError,
+                        autoAdvancePaused = autoAdvancePaused,
+                        onResumePlayback = {
+                            registerSuccess()
+                            val state = AppContainer.getRoomManager().togglePlayPause()
+                            broadcastState(state)
+                        },
                         onToggleOutputMode = {
                             forceMirroredStage = !forceMirroredStage
                             AppContainer.setForceMirroredStage(activity, forceMirroredStage)
@@ -260,6 +276,15 @@ class MainActivity : ComponentActivity() {
 
                 // The stage/controls split and the forced landscape only apply to the
                 // mirrored-stage path; Presentation mode leaves the phone portrait.
+                // A song that actually starts playing clears the failure budget.
+                LaunchedEffect(hostRoomState.playbackFailed, hostRoomState.isPlaying) {
+                    if (!hostRoomState.playbackFailed && hostRoomState.isPlaying &&
+                        hostRoomState.currentSong != null
+                    ) {
+                        registerSuccess()
+                    }
+                }
+
                 // A playback failure belongs to one song; clear it when the song changes.
                 val currentVideoId = hostRoomState.currentSong?.videoId
                 LaunchedEffect(currentVideoId) {
@@ -267,17 +292,6 @@ class MainActivity : ComponentActivity() {
                     fallbackSwapped = false
                 }
 
-                // An unplayable song stops playback; move the queue along on its own so
-                // an unattended room does not stall on a dead player.
-                LaunchedEffect(hostRoomState.playbackFailed, hostRoomState.currentSong?.videoId) {
-                    if (appMode == AppMode.HOST && hostRoomState.playbackFailed) {
-                        delay(6_000)
-                        if (AppContainer.getRoomManager().state.value.playbackFailed) {
-                            val state = AppContainer.getRoomManager().skipOrNext()
-                            broadcastState(state)
-                        }
-                    }
-                }
 
                 LaunchedEffect(tvOutputMode, showHostControlsSheet) {
                     if (appMode == AppMode.HOST) {
@@ -464,6 +478,8 @@ class MainActivity : ComponentActivity() {
         showHostControlsSheet = false
         videoError = null
         fallbackSwapped = false
+        consecutiveFailures = 0
+        autoAdvancePaused = false
         setupExternalDisplays()
         appMode = AppMode.HOST
     }
@@ -789,6 +805,15 @@ class MainActivity : ComponentActivity() {
         val song = rm.state.value.currentSong ?: return
         videoError = reason
 
+        if (autoAdvancePaused) {
+            // We already decided the queue must not be consumed automatically.
+            // Flag the song so the host sees it, but do not touch the queue.
+            Log.w(TAG, "Auto-advance paused; holding on ${song.videoId} ($reason)")
+            val held = rm.markCurrentSongFailed()
+            broadcastState(held)
+            return
+        }
+
         if (!fallbackSwapped) {
             fallbackSwapped = true
             lifecycleScope.launch {
@@ -810,6 +835,7 @@ class MainActivity : ComponentActivity() {
                         videoError = null
                         broadcastState(state)
                     } else {
+                        registerFailure()
                         val state = rm.markCurrentSongFailed()
                         broadcastState(state)
                     }
@@ -818,8 +844,32 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        registerFailure()
         val state = rm.markCurrentSongFailed()
         broadcastState(state)
+    }
+
+    /**
+     * Counts a song that could not be played. After [MAX_CONSECUTIVE_FAILURES] in a
+     * row we stop skipping automatically — the most likely cause is the network or
+     * YouTube being down, and silently consuming the queue would destroy the night.
+     */
+    private fun registerFailure() {
+        consecutiveFailures += 1
+        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+            autoAdvancePaused = true
+            Log.w(
+                TAG,
+                "$consecutiveFailures songs failed in a row — pausing automatic skipping. " +
+                    "Check the connection, then use Resume to continue."
+            )
+        }
+    }
+
+    /** Called when a song actually starts playing, or when the host resumes manually. */
+    private fun registerSuccess() {
+        consecutiveFailures = 0
+        autoAdvancePaused = false
     }
 
     private fun performHostSearch(query: String) {
@@ -1031,6 +1081,13 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "OpenKaraoke"
+
+        /**
+         * How many songs may fail back-to-back before automatic skipping stops.
+         * Three allows one genuinely broken video plus a fallback miss, while still
+         * catching a dead connection long before the queue is consumed.
+         */
+        private const val MAX_CONSECUTIVE_FAILURES = 3
 
         fun parseHostAddress(input: String): Pair<String, Int>? {
             val trimmed = input.trim()
