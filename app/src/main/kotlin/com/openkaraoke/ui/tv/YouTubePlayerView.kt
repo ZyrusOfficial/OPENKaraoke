@@ -2,8 +2,13 @@ package com.openkaraoke.ui.tv
 
 import android.annotation.SuppressLint
 import android.graphics.Color
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -65,17 +70,50 @@ fun YouTubePlayerView(
         modifier = modifier,
         factory = { context ->
             WebView(context).apply {
+                // --- Black-screen fixes for WebView on secondary (Presentation) displays ---
+                // 1. Hardware layer: without it, WebView video renders black on some
+                //    devices/GPUs (audio plays, picture doesn't). The classic fix is
+                //    setLayerType(LAYER_TYPE_HARDWARE) + hardwareAccelerated=true in manifest.
+                //    See: https://stackoverflow.com/questions/58112959 and
+                //    https://github.com/LonelyCpp/react-native-youtube-iframe/issues/179
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                // 2. Opaque black background so the window never shows grey/transparent.
                 setBackgroundColor(Color.BLACK)
+                // 3. MATCH_PARENT layout params: AndroidView alone is not enough —
+                //    the WebView itself defaults to WRAP_CONTENT and can appear as a
+                //    small bordered rectangle instead of filling the stage.
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
                 settings.cacheMode = WebSettings.LOAD_DEFAULT
+                // Allow mixed content + file access for the IFrame API on some OEM WebViews.
+                settings.allowFileAccess = true
+                settings.allowContentAccess = true
                 webChromeClient = WebChromeClient()
-                webViewClient = WebViewClient()
+                webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        Log.i(TAG, "WebView page finished: $url")
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: WebResourceError?
+                    ) {
+                        super.onReceivedError(view, request, error)
+                        Log.w(TAG, "WebView error: ${error?.description} url=${request?.url}")
+                    }
+                }
                 addJavascriptInterface(
                     object {
                         @JavascriptInterface
                         fun onReady() {
+                            Log.i(TAG, "YouTube IFrame player ready")
                             post { playerReady = true }
                         }
 
@@ -98,6 +136,8 @@ fun YouTubePlayerView(
         }
     )
 }
+
+private const val TAG = "OpenKaraoke"
 
 private fun buildYouTubeIFrameHtml(
     initialVideoId: String,

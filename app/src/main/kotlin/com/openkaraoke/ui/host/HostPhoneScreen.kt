@@ -54,6 +54,11 @@ import kotlin.math.roundToInt
 fun HostPhoneScreen(
     roomState: RoomState = RoomState(roomId = "DEMO"),
     hasExternalTv: Boolean = false,
+    tvOutputModeLabel: String = "",
+    forceMirroredStage: Boolean = false,
+    displayDiagnostics: String = "",
+    onToggleOutputMode: () -> Unit = {},
+    onShowStage: () -> Unit = {},
     searchQuery: String = "",
     onSearchQueryChange: (String) -> Unit = {},
     searchResults: List<Song> = emptyList(),
@@ -202,31 +207,100 @@ fun HostPhoneScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tv,
+                                contentDescription = null,
+                                tint = if (hasExternalTv && !forceMirroredStage) StagePalette.Emerald else StagePalette.Gold
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = tvOutputModeLabel.ifBlank { "TV output" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = onToggleOutputMode) {
+                                Text(if (forceMirroredStage || !hasExternalTv) "Use TV" else "Use phone")
+                            }
+                        }
+                        if (displayDiagnostics.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 8.dp)
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(MaterialTheme.colorScheme.outline)
+                            )
+                            Text(
+                                text = displayDiagnostics,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(
+                                    start = 14.dp, end = 14.dp, top = 8.dp, bottom = 12.dp
+                                )
+                            )
+                        }
+                    }
+                }
+
                 if (!hasExternalTv) {
                     item {
                         Surface(
-                            onClick = { showTvPreview = true },
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant,
                             border = BorderStroke(1.dp, StagePalette.Gold.copy(alpha = 0.45f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Tv,
-                                    contentDescription = null,
-                                    tint = StagePalette.Gold
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = "No external TV detected. Connect HDMI/Cast or tap here to open TV stage on this device.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = StagePalette.Gold,
-                                    modifier = Modifier.weight(1f)
-                                )
+                            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.Tv,
+                                        contentDescription = null,
+                                        tint = StagePalette.Gold
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = "The stage is drawn on this phone and mirrored to the TV — landscape keeps it 16:9.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = StagePalette.Gold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = onShowStage,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Tv,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Send stage to TV")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { showTvPreview = true },
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Preview")
+                                    }
+                                }
                             }
                         }
                     }
