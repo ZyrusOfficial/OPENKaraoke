@@ -44,8 +44,23 @@ jobs:
 
       - name: Build debug APK
         run: |
+          set -o pipefail
           chmod +x ./gradlew
-          ./gradlew :app:assembleDebug --no-daemon
+          ./gradlew :app:assembleDebug --no-daemon 2>&1 | tee /tmp/build.log
+
+      - name: Publish build log to job summary
+        if: always()
+        run: |
+          {
+            echo '## assembleDebug log (tail)'
+            echo '```'
+            grep -E "^(e:|w: .*(error|warning)|\* What went wrong|Caused by|FAILURE|Execution failed|> )" /tmp/build.log | head -n 200 || true
+            echo '```'
+            echo '### last 120 lines'
+            echo '```'
+            tail -n 120 /tmp/build.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run unit tests
         if: always()
