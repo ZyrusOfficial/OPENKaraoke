@@ -55,7 +55,8 @@ fun LocalStageScreen(
     onSkip: () -> Unit,
     onVideoEnded: () -> Unit = {},
     videoError: String? = null,
-    onVideoError: (String) -> Unit = {}
+    onVideoError: (String) -> Unit = {},
+    onSongUnplayable: (String) -> Unit = {}
 ) {
     var controlsVisible by remember { mutableStateOf(true) }
     var interactionTick by remember { mutableStateOf(0) }
@@ -79,7 +80,8 @@ fun LocalStageScreen(
             enablePlayer = true,
             onVideoEnded = onVideoEnded,
             videoError = videoError,
-            onVideoError = onVideoError
+            onVideoError = onVideoError,
+            onSongUnplayable = onSongUnplayable
         )
 
         // Transparent tap catcher ON TOP of the stage (and of the WebView), so

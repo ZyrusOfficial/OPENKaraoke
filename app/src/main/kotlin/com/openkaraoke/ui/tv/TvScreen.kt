@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,7 +45,8 @@ fun TvScreen(
     enablePlayer: Boolean = true,
     onVideoEnded: () -> Unit = {},
     videoError: String? = null,
-    onVideoError: (String) -> Unit = {}
+    onVideoError: (String) -> Unit = {},
+    onSongUnplayable: (String) -> Unit = {}
 ) {
     val hostIp = roomState.hostIp.ifBlank { "0.0.0.0" }
     val qrData = "http://$hostIp:${roomState.hostPort}/join"
@@ -197,13 +199,44 @@ fun TvScreen(
                                 )
                             } else {
                                 Box(modifier = Modifier.fillMaxSize()) {
-                                    if (enablePlayer) {
+                                    if (enablePlayer && roomState.playbackFailed) {
+                                        // Every candidate for this song failed. Keep the
+                                        // stage informative instead of a dead player.
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(28.dp),
+                                            verticalArrangement = Arrangement.Center,
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text(
+                                                text = "This song could not be played",
+                                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 30.sp),
+                                                color = Color.White
+                                            )
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            Text(
+                                                text = "${currentSong.title} — try another version, or skip.",
+                                                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 22.sp),
+                                                color = StagePalette.TextSecondary,
+                                                textAlign = TextAlign.Center
+                                            )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text(
+                                                text = videoError ?: "The video is unavailable.",
+                                                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 20.sp),
+                                                color = StagePalette.Gold,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    } else if (enablePlayer) {
                                         YouTubePlayerView(
                                             videoId = currentSong.videoId,
                                             isPlaying = roomState.isPlaying,
                                             volume = roomState.volume,
                                             onVideoEnded = onVideoEnded,
                                             onVideoError = onVideoError,
+                                            onSongUnplayable = onSongUnplayable,
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     } else if (videoError != null) {

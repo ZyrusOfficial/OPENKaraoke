@@ -599,7 +599,10 @@ private fun NowPlayingCard(
                     if (videoError != null) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Playback problem: $videoError — skip to the next song.",
+                            text = if (roomState.playbackFailed)
+                            "No playable version of this song — skip to the next one."
+                        else
+                            "Playback problem: $videoError — trying a fallback…",
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.error,
                             maxLines = 3,

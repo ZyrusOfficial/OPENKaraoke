@@ -14,7 +14,13 @@ data class Song(
     val channel: String,
     val thumbnailUrl: String,
     val addedBy: String? = null,
-    val addedAt: Long = System.currentTimeMillis()
+    val addedAt: Long = System.currentTimeMillis(),
+    /**
+     * How many backing tracks have already failed to play on the host.
+     * The host asks YouTubeApi for the next candidate and tries again:
+     * 0 = original, 1..N = alternates, -1 = the queue should move on.
+     */
+    val fallbackAttempt: Int = 0
 ) {
     fun withAddedBy(addedBy: String): Song = copy(addedBy = addedBy)
 }
@@ -45,6 +51,8 @@ data class RoomState(
     val guests: List<Guest> = emptyList(),
     val queue: List<QueueItem> = emptyList(),
     val currentSong: Song? = null,
+    /** True when [currentSong] could not be played anywhere; the host console offers Skip. */
+    val playbackFailed: Boolean = false,
     val isPlaying: Boolean = false,
     val currentPositionMs: Long = 0,
     val volume: Float = 0.8f,

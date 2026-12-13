@@ -59,6 +59,7 @@ import com.openkaraoke.ui.theme.OpenKaraokeTheme
 import com.openkaraoke.ui.tv.LocalStageScreen
 import com.openkaraoke.ui.tv.TvScreen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -115,6 +116,9 @@ class MainActivity : ComponentActivity() {
 
     /** Last playback failure from the TV stage, surfaced in the host console. */
     private var videoError by mutableStateOf<String?>(null)
+
+    /** True once the current song has been swapped for an alternate backing track. */
+    private var fallbackSwapped by mutableStateOf(false)
 
     // Guest state
     private var guestClient: GuestClient? = null
@@ -260,6 +264,19 @@ class MainActivity : ComponentActivity() {
                 val currentVideoId = hostRoomState.currentSong?.videoId
                 LaunchedEffect(currentVideoId) {
                     videoError = null
+                    fallbackSwapped = false
+                }
+
+                // An unplayable song stops playback; move the queue along on its own so
+                // an unattended room does not stall on a dead player.
+                LaunchedEffect(hostRoomState.playbackFailed, hostRoomState.currentSong?.videoId) {
+                    if (appMode == AppMode.HOST && hostRoomState.playbackFailed) {
+                        delay(6_000)
+                        if (AppContainer.getRoomManager().state.value.playbackFailed) {
+                            val state = AppContainer.getRoomManager().skipOrNext()
+                            broadcastState(state)
+                        }
+                    }
                 }
 
                 LaunchedEffect(tvOutputMode, showHostControlsSheet) {
@@ -354,6 +371,7 @@ class MainActivity : ComponentActivity() {
                                     videoError = message
                                     Log.w(TAG, "Stage video error: $message")
                                 },
+                                onSongUnplayable = { reason -> handleUnplayableSong(reason) },
                                 videoError = videoError
                             )
                         } else {
@@ -445,6 +463,7 @@ class MainActivity : ComponentActivity() {
 
         showHostControlsSheet = false
         videoError = null
+        fallbackSwapped = false
         setupExternalDisplays()
         appMode = AppMode.HOST
     }
@@ -754,6 +773,53 @@ class MainActivity : ComponentActivity() {
             // Already dismissed / window gone — ignore.
         }
         tvPresentation = null
+    }
+
+    /**
+     * Called when every rendering mode in the player failed for the current video.
+     *
+     * Fallback ladder:
+     * 1. swap the song for an alternate backing track of the same tune (YouTube
+     *    search, different video), at most once per song,
+     * 2. otherwise mark it unplayable so the TV shows a static message and the host
+     *    can skip — an unattended room keeps moving instead of staring at black.
+     */
+    private fun handleUnplayableSong(reason: String) {
+        val rm = AppContainer.getRoomManager()
+        val song = rm.state.value.currentSong ?: return
+        videoError = reason
+
+        if (!fallbackSwapped) {
+            fallbackSwapped = true
+            lifecycleScope.launch {
+                val api = AppContainer.getYouTubeApi(applicationContext)
+                val alternatives = runCatching { api.findFallbacks(song) }.getOrDefault(emptyList())
+                withContext(Dispatchers.Main) {
+                    val next = alternatives.firstOrNull()
+                    if (next != null) {
+                        Log.i(TAG, "Falling back to alternate video ${next.videoId} for ${song.videoId}")
+                        val state = rm.replaceCurrentSong(
+                            song.copy(
+                                videoId = next.videoId,
+                                title = next.title.ifBlank { song.title },
+                                channel = next.channel.ifBlank { song.channel },
+                                thumbnailUrl = next.thumbnailUrl.ifBlank { song.thumbnailUrl },
+                                fallbackAttempt = song.fallbackAttempt + 1
+                            )
+                        )
+                        videoError = null
+                        broadcastState(state)
+                    } else {
+                        val state = rm.markCurrentSongFailed()
+                        broadcastState(state)
+                    }
+                }
+            }
+            return
+        }
+
+        val state = rm.markCurrentSongFailed()
+        broadcastState(state)
     }
 
     private fun performHostSearch(query: String) {

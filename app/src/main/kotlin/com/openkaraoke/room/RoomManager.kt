@@ -91,6 +91,31 @@ class RoomManager(
         }
     }
 
+    /**
+     * Swaps the currently playing song for [song] (a fallback backing track or a
+     * copied alternative), keeping playback running from the start.
+     */
+    fun replaceCurrentSong(song: Song): RoomState = synchronized(lock) {
+        updateState {
+            copy(
+                currentSong = song,
+                playbackFailed = false,
+                isPlaying = true,
+                currentPositionMs = 0
+            )
+        }
+    }
+
+    /**
+     * Marks the current song as unplayable. Playback is stopped so the TV shows a
+     * static message instead of a frozen/black player, and the host is told to skip.
+     */
+    fun markCurrentSongFailed(): RoomState = synchronized(lock) {
+        updateState {
+            if (currentSong == null) this else copy(playbackFailed = true, isPlaying = false)
+        }
+    }
+
     fun guestNameFor(guestId: String): String? = synchronized(lock) {
         _state.value.guests.firstOrNull { it.id == guestId }?.name
     }
@@ -150,6 +175,7 @@ class RoomManager(
                 currentSong = next,
                 queue = rest,
                 isPlaying = next != null,
+                playbackFailed = false,
                 currentPositionMs = 0
             )
         }

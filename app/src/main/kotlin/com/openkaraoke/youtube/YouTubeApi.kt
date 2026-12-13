@@ -116,6 +116,64 @@ class YouTubeApi(private val apiKey: String) {
         return SearchRanker.rank(videos, preferredChannels)
     }
 
+    /**
+     * Backing-track candidates for a song that will not play, best first.
+     *
+     * This is the "the original video is broken / blocked" fallback: the same tune
+     * is searched again as an instrumental, excluding the video that just failed, and
+     * only embeddable results are kept. Returns an empty list when there is no API
+     * key or nothing usable — callers then just skip the song.
+     */
+    suspend fun findFallbacks(song: Song, maxResults: Int = 6): List<YouTubeVideo> {
+        if (!hasKey()) return emptyList()
+        val baseTitle = song.title
+            .replace(Regex("\\(?\\b(official|lyrics?|karaoke|instrumental|video|audio|hd|4k)\\b\\)?", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\[[^]]*]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .ifBlank { song.title }
+        val queries = listOf(
+            "$baseTitle karaoke",
+            "$baseTitle instrumental",
+            "$baseTitle karaoke version"
+        )
+
+        val seen = mutableSetOf(song.videoId)
+        val candidates = mutableListOf<YouTubeVideo>()
+        for (query in queries) {
+            val results = runCatching { search(query, maxResults = maxResults) }.getOrDefault(emptyList())
+            for (video in results) {
+                if (seen.add(video.videoId)) candidates.add(video)
+            }
+            if (candidates.size >= 3) break
+        }
+        return candidates.take(3)
+    }
+
+    /**
+     * Asks the Data API whether a video may be embedded at all
+     * (`status.embeddable`). Returns null when the key is missing or the call fails,
+     * so callers can treat it as "unknown" rather than "blocked".
+     */
+    suspend fun isEmbeddable(videoId: String): Boolean? {
+        if (!hasKey() || videoId.isBlank()) return null
+        val url = "$baseUrl/videos".toHttpUrl().newBuilder()
+            .addQueryParameter("part", "status")
+            .addQueryParameter("id", videoId)
+            .addQueryParameter("key", apiKey.trim())
+            .build()
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+                    if (!response.isSuccessful) return@use null
+                    val root = JSONObject(response.body?.string() ?: "{}")
+                    val item = root.optJSONArray("items")?.optJSONObject(0) ?: return@use null
+                    item.optJSONObject("status")?.optBoolean("embeddable", true)
+                }
+            }.getOrNull()
+        }
+    }
+
     fun videoUrl(videoId: String): String = "https://www.youtube.com/watch?v=$videoId"
     fun embedUrl(videoId: String): String = "https://www.youtube.com/embed/$videoId?enablejsapi=1&origin=*"
 

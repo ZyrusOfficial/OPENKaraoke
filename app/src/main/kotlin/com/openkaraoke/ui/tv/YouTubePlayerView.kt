@@ -27,7 +27,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,27 +38,34 @@ import kotlin.math.roundToInt
 
 private const val TAG = "OpenKaraoke"
 
-/** How long the IFrame API may take before we reload the WebView. */
-private const val READY_TIMEOUT_MS = 12_000L
+/** How long any single rendering mode may take before we escalate to the next one. */
+private const val READY_TIMEOUT_MS = 10_000L
 
-/** Total page loads before we give up and show the manual retry UI. */
-private const val MAX_ATTEMPTS = 3
+/** Page loads per rendering mode before escalating. */
+private const val MAX_ATTEMPTS_PER_MODE = 2
+
+/**
+ * Rendering strategies, tried in order. Each one exists because of a documented
+ * WebView/YouTube failure mode:
+ *
+ * 1. [API] – the normal YouTube IFrame *Player API* (YT.Player). Gives us events,
+ *    pause/play and end-of-video detection.
+ * 2. [PLAIN_IFRAME] – the bare `youtube.com/embed/...` iframe with `enablejsapi=1`,
+ *    driven over `postMessage` instead of the JS API. Recovers from cases where
+ *    `iframe_api` itself is blocked or never calls back.
+ * 3. [NOCOOKIE] – the same embed on `youtube-nocookie.com`. Recovers from cookie /
+ *    tracking-protection related "Video unavailable" blocks.
+ * 4. [YOUTUBE_PAGE] – last resort, the real watch page inside the WebView. It shows
+ *    YouTube's own error text (age restriction, region lock, …) instead of a black
+ *    rectangle, so the failure is at least visible.
+ *
+ * If every mode fails, the host is told, and it tries a *different song* (alternate
+ * backing track). See [onSongUnplayable] and [onVideoError].
+ */
+enum class PlaybackMode { API, PLAIN_IFRAME, NOCOOKIE, YOUTUBE_PAGE }
 
 private enum class PlayerStatus { LOADING, READY, FAILED }
 
-/**
- * Hosts the official YouTube IFrame Player API inside a WebView.
- *
- * No stream extraction is used. Playback state and volume are synchronised, and
- * [onVideoEnded] fires when a song finishes.
- *
- * Robustness (a bare WebView flaps on some phones / webviews):
- * - the page is reloaded automatically if the IFrame API is not ready in time,
- * - a dead WebView renderer process is detected and recovers,
- * - a YouTube player error (deleted/private/embed-blocked video) is surfaced to the
- *   caller and shown as an overlay instead of a silent black rectangle,
- * - the video area always keeps a 16:9 shape so nothing is squashed.
- */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun YouTubePlayerView(
@@ -68,17 +74,44 @@ fun YouTubePlayerView(
     volume: Float,
     onVideoEnded: () -> Unit,
     modifier: Modifier = Modifier,
-    onVideoError: (String) -> Unit = {}
+    /** All rendering modes failed for this video (only fires once enough tries happened). */
+    onSongUnplayable: (reason: String) -> Unit = {},
+    /** Softer signal: a mode failed, but another fallback is being tried. */
+    onVideoError: (String) -> Unit = {},
+    /** True when the caller already knows this video cannot be embedded; skips mode 1. */
+    skipApiMode: Boolean = false
 ) {
     val latestOnEnded by rememberUpdatedState(onVideoEnded)
+    val latestOnUnplayable by rememberUpdatedState(onSongUnplayable)
     val latestOnError by rememberUpdatedState(onVideoError)
+
+    var modeIndex by remember(videoId) { mutableStateOf(if (skipApiMode) 1 else 0) }
+    val mode = PlaybackMode.entries[modeIndex]
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var status by remember(videoId) { mutableStateOf(PlayerStatus.LOADING) }
     var attempt by remember(videoId) { mutableStateOf(0) }
     var playerReady by remember(videoId) { mutableStateOf(false) }
     var loadedVideoId by remember(videoId) { mutableStateOf<String?>(null) }
-    var errorMessage by remember(videoId) { mutableStateOf<String?>(null) }
+    var message by remember(videoId) { mutableStateOf<String?>(null) }
+
+    /** Move to the next rendering mode, or give up entirely. */
+    fun escalate(reason: String) {
+        playerReady = false
+        attempt = 0
+        if (modeIndex + 1 < PlaybackMode.entries.size) {
+            modeIndex += 1
+            status = PlayerStatus.LOADING
+            message = "Trying another player (${modeIndex + 1}/${PlaybackMode.entries.size})…"
+            Log.w(TAG, "Escalating to ${PlaybackMode.entries[modeIndex]} after: $reason")
+            latestOnError(reason)
+        } else {
+            status = PlayerStatus.FAILED
+            message = reason
+            Log.w(TAG, "All playback modes failed for $videoId: $reason")
+            latestOnUnplayable(reason)
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -91,58 +124,62 @@ fun YouTubePlayerView(
         }
     }
 
-    // Watchdog: if the API never becomes ready, reload the page (up to MAX_ATTEMPTS).
-    LaunchedEffect(attempt, playerReady) {
+    // Watchdog: escalate if this mode never becomes ready.
+    LaunchedEffect(mode, attempt, playerReady) {
         if (playerReady) return@LaunchedEffect
         delay(READY_TIMEOUT_MS)
         if (!playerReady) {
-            if (attempt + 1 < MAX_ATTEMPTS) {
-                Log.w(TAG, "YouTube IFrame not ready after ${READY_TIMEOUT_MS}ms, reload #${attempt + 2}")
+            if (attempt + 1 < MAX_ATTEMPTS_PER_MODE && mode == PlaybackMode.API) {
+                Log.w(TAG, "$mode not ready in ${READY_TIMEOUT_MS}ms, reloading")
                 attempt += 1
             } else {
-                Log.w(TAG, "YouTube IFrame failed after $MAX_ATTEMPTS attempts")
-                errorMessage = "The video player did not start."
-                status = PlayerStatus.FAILED
-                latestOnError("Player did not start")
+                escalate("The video player did not start.")
             }
         }
     }
 
-    LaunchedEffect(playerReady, videoId, isPlaying) {
+    LaunchedEffect(mode, playerReady, videoId, isPlaying) {
         val wv = webViewRef ?: return@LaunchedEffect
         if (!playerReady) return@LaunchedEffect
-        val escapedId = videoId.replace("'", "")
-        if (loadedVideoId != videoId) {
-            loadedVideoId = videoId
-            wv.evaluateJavascript("if (window.loadSong) window.loadSong('$escapedId', $isPlaying);", null)
-        } else {
-            wv.evaluateJavascript("if (window.setPlaying) window.setPlaying($isPlaying);", null)
+        when (mode) {
+            PlaybackMode.API -> {
+                val escapedId = videoId.replace("'", "")
+                if (loadedVideoId != videoId) {
+                    loadedVideoId = videoId
+                    wv.evaluateJavascript(
+                        "if (window.loadSong) window.loadSong('$escapedId', $isPlaying);", null
+                    )
+                } else {
+                    wv.evaluateJavascript("if (window.setPlaying) window.setPlaying($isPlaying);", null)
+                }
+            }
+            // Plain iframe modes are driven from inside the page (postMessage).
+            PlaybackMode.PLAIN_IFRAME, PlaybackMode.NOCOOKIE ->
+                wv.evaluateJavascript("if (window.setPlaying) window.setPlaying($isPlaying);", null)
+            PlaybackMode.YOUTUBE_PAGE -> Unit
         }
     }
 
-    LaunchedEffect(playerReady, volume) {
+    LaunchedEffect(mode, playerReady, volume) {
         val wv = webViewRef ?: return@LaunchedEffect
-        if (!playerReady) return@LaunchedEffect
+        if (!playerReady || mode == PlaybackMode.YOUTUBE_PAGE) return@LaunchedEffect
         val volInt = (volume.coerceIn(0f, 1f) * 100f).roundToInt()
         wv.evaluateJavascript("if (window.setPlayerVolume) window.setPlayerVolume($volInt);", null)
     }
 
-    Box(modifier = modifier.background(ComposeColor.Black)) {
-        // key(attempt) throws the WebView away and builds a fresh one on retry.
-        key(attempt) {
+    Box(modifier = modifier.background(androidx.compose.ui.graphics.Color.Black)) {
+        key(modeIndex, attempt) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { context ->
                     WebView(context).apply {
-                        // Hardware layer + opaque background: a software-layered or
-                        // transparent WebView renders black video on many devices.
                         setLayerType(View.LAYER_TYPE_HARDWARE, null)
                         setBackgroundColor(Color.BLACK)
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
-                        setOnLongClickListener { true } // no long-press text selection
+                        setOnLongClickListener { true }
                         isVerticalScrollBarEnabled = false
                         isHorizontalScrollBarEnabled = false
 
@@ -157,8 +194,11 @@ fun YouTubePlayerView(
                         settings.builtInZoomControls = false
                         settings.allowFileAccess = true
                         settings.allowContentAccess = true
-                        @Suppress("DEPRECATION")
-                        settings.allowFileAccessFromFileURLs = false
+                        // Present a normal Chrome-on-Android identity: some embeds
+                        // reject the default "wv" (WebView) user agent.
+                        settings.userAgentString = settings.userAgentString
+                            .replace("; wv", "")
+                            .replace("Version/4.0 ", "")
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                         }
@@ -167,7 +207,12 @@ fun YouTubePlayerView(
                         webViewClient = object : WebViewClient() {
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
-                                Log.i(TAG, "WebView page finished: $url")
+                                Log.i(TAG, "[$mode] page finished: $url")
+                                // The plain watch page cannot report PLAYING/ENDED via
+                                // the API; poll the <video> element inside the page.
+                                if (mode == PlaybackMode.YOUTUBE_PAGE) {
+                                    post { status = PlayerStatus.READY; playerReady = true }
+                                }
                             }
 
                             override fun onReceivedError(
@@ -177,42 +222,20 @@ fun YouTubePlayerView(
                             ) {
                                 super.onReceivedError(view, request, error)
                                 val description = error?.description?.toString().orEmpty()
-                                Log.w(TAG, "WebView error: $description url=${request?.url}")
-                                // Only the main document failing is fatal; sub-resource
-                                // failures (fonts, thumbnails) are ignored.
+                                Log.w(TAG, "[$mode] web error: $description url=${request?.url}")
                                 if (request?.isForMainFrame == true) {
-                                    post {
-                                        errorMessage = "Could not reach YouTube."
-                                        if (attempt + 1 < MAX_ATTEMPTS) {
-                                            attempt += 1
-                                        } else {
-                                            status = PlayerStatus.FAILED
-                                            latestOnError(description)
-                                        }
-                                    }
+                                    post { escalate("Could not reach YouTube.") }
                                 }
                             }
 
-                            // The WebView renderer can be killed under memory pressure.
-                            // Signature changed in API 26; we target 28+.
                             override fun onRenderProcessGone(
                                 view: WebView?,
                                 detail: RenderProcessGoneDetail?
                             ): Boolean {
-                                Log.e(TAG, "WebView renderer gone (crashed=${detail?.didCrash()}), rebuilding")
+                                Log.e(TAG, "[$mode] renderer gone (crashed=${detail?.didCrash()})")
                                 webViewRef = null
-                                post {
-                                    errorMessage = "The video engine restarted."
-                                    if (attempt + 1 < MAX_ATTEMPTS) {
-                                        playerReady = false
-                                        status = PlayerStatus.LOADING
-                                        attempt += 1
-                                    } else {
-                                        status = PlayerStatus.FAILED
-                                        latestOnError("Renderer gone")
-                                    }
-                                }
-                                return true // we handled it; do not kill the app
+                                post { escalate("The video engine restarted.") }
+                                return true
                             }
                         }
 
@@ -220,11 +243,12 @@ fun YouTubePlayerView(
                             object {
                                 @JavascriptInterface
                                 fun onReady() {
-                                    Log.i(TAG, "YouTube IFrame player ready")
+                                    Log.i(TAG, "[$mode] player ready")
                                     post {
                                         playerReady = true
                                         status = PlayerStatus.READY
-                                        errorMessage = null
+                                        message = null
+                                        loadedVideoId = videoId
                                     }
                                 }
 
@@ -235,38 +259,52 @@ fun YouTubePlayerView(
 
                                 @JavascriptInterface
                                 fun onError(code: Int) {
-                                    Log.w(TAG, "YouTube player error code=$code")
+                                    Log.w(TAG, "[$mode] player error $code")
                                     post {
-                                        errorMessage = youtubeErrorMessage(code)
-                                        status = PlayerStatus.FAILED
-                                        latestOnError("YouTube error $code")
+                                        // 101/150 = embed blocked by the owner: a plain
+                                        // iframe or no-cookie embed can still work, and if
+                                        // not, a different video is needed.
+                                        escalate(youtubeErrorMessage(code))
                                     }
                                 }
 
                                 @JavascriptInterface
                                 fun onApiFailed() {
-                                    Log.w(TAG, "YouTube IFrame API script failed to load")
-                                    post {
-                                        if (attempt + 1 < MAX_ATTEMPTS) {
-                                            attempt += 1
-                                        } else {
-                                            errorMessage = "YouTube could not be reached."
-                                            status = PlayerStatus.FAILED
-                                            latestOnError("IFrame API failed")
-                                        }
-                                    }
+                                    Log.w(TAG, "[$mode] player script failed to load")
+                                    post { escalate("The YouTube player script did not load.") }
+                                }
+
+                                @JavascriptInterface
+                                fun onPlaying() {
+                                    post { status = PlayerStatus.READY }
                                 }
                             },
                             "KaraokeBridge"
                         )
 
-                        val html = buildYouTubeIFrameHtml(
-                            initialVideoId = videoId.replace("'", ""),
-                            initialVolume = (volume.coerceIn(0f, 1f) * 100f).roundToInt(),
-                            autoplay = isPlaying
-                        )
-                        loadedVideoId = videoId
-                        loadDataWithBaseURL("https://openkaraoke.app", html, "text/html", "utf-8", null)
+                        val html = when (mode) {
+                            PlaybackMode.API -> buildApiHtml(
+                                videoId = videoId,
+                                volume = (volume.coerceIn(0f, 1f) * 100f).roundToInt(),
+                                autoplay = isPlaying
+                            )
+                            PlaybackMode.PLAIN_IFRAME, PlaybackMode.NOCOOKIE -> buildIframeHtml(
+                                videoId = videoId,
+                                host = if (mode == PlaybackMode.NOCOOKIE)
+                                    "https://www.youtube-nocookie.com" else "https://www.youtube.com",
+                                autoplay = isPlaying
+                            )
+                            PlaybackMode.YOUTUBE_PAGE ->
+                                "https://www.youtube.com/watch?v=$videoId"
+                        }
+
+                        if (mode == PlaybackMode.YOUTUBE_PAGE) {
+                            loadUrl(html)
+                        } else {
+                            loadDataWithBaseURL(
+                                "https://openkaraoke.app", html, "text/html", "utf-8", null
+                            )
+                        }
                         webViewRef = this
                     }
                 }
@@ -277,15 +315,15 @@ fun YouTubePlayerView(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(ComposeColor(0xCC000000)),
+                    .background(androidx.compose.ui.graphics.Color(0xCC000000)),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator(color = StagePalette.Gold)
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = if (attempt == 0) "Loading video…" else "Retrying video… (${attempt + 1}/$MAX_ATTEMPTS)",
-                        color = ComposeColor.White,
+                        text = message ?: "Loading video…",
+                        color = androidx.compose.ui.graphics.Color.White,
                         style = MaterialTheme.typography.bodyLarge.copy(fontSize = 22.sp)
                     )
                 }
@@ -296,7 +334,7 @@ fun YouTubePlayerView(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(ComposeColor(0xF2000000)),
+                    .background(androidx.compose.ui.graphics.Color(0xF2000000)),
                 contentAlignment = Alignment.Center
             ) {
                 Column(
@@ -304,8 +342,8 @@ fun YouTubePlayerView(
                     modifier = Modifier.padding(28.dp)
                 ) {
                     Text(
-                        text = errorMessage ?: "This video could not be played.",
-                        color = ComposeColor.White,
+                        text = message ?: "This video could not be played.",
+                        color = androidx.compose.ui.graphics.Color.White,
                         textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.titleMedium.copy(fontSize = 26.sp),
                         maxLines = 3,
@@ -313,7 +351,7 @@ fun YouTubePlayerView(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Check this device's internet connection, or skip to the next song.",
+                        text = "Trying another backing track, or skip to the next song.",
                         color = StagePalette.TextSecondary,
                         textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.bodyLarge.copy(fontSize = 20.sp)
@@ -321,9 +359,10 @@ fun YouTubePlayerView(
                     Spacer(modifier = Modifier.height(18.dp))
                     TextButton(
                         onClick = {
+                            modeIndex = 0
                             attempt = 0
                             playerReady = false
-                            errorMessage = null
+                            message = null
                             status = PlayerStatus.LOADING
                         },
                         shape = RoundedCornerShape(12.dp)
@@ -343,146 +382,180 @@ private fun youtubeErrorMessage(code: Int): String = when (code) {
     5 -> "The video player cannot play this format."
     100 -> "The video is unavailable or has been removed."
     101, 150 -> "The owner does not allow playing this video on other sites."
+    153 -> "YouTube rejected the embed request."
     else -> "YouTube reported an error (code $code)."
 }
 
-private fun buildYouTubeIFrameHtml(
-    initialVideoId: String,
-    initialVolume: Int,
-    autoplay: Boolean
-): String {
-    val autoVal = if (autoplay) 1 else 0
+/** Shared CSS: keeps the picture at 16:9 inside whatever box we are given. */
+private const val STAGE_CSS = """
+    html, body {
+        margin: 0; padding: 0; width: 100%; height: 100%;
+        background: #000000; overflow: hidden;
+    }
+    #stage { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+    #frame { position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 100%; }
+    #player, #ytframe { width: 100%; height: 100%; }
+    iframe { border: 0; }
+"""
+
+/**
+ * Mode 1: the official IFrame Player API. `enablejsapi=1` and `origin` are required
+ * for the API to talk to the frame at all; `host` lets us stay on youtube.com while
+ * the page itself is served from a data URL.
+ */
+private fun buildApiHtml(videoId: String, volume: Int, autoplay: Boolean): String = """
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+        <meta name="referrer" content="strict-origin-when-cross-origin">
+        <style>$STAGE_CSS</style>
+    </head>
+    <body>
+        <div id="stage"><div id="frame"><div id="player"></div></div></div>
+        <script>
+            var player = null;
+            var pendingVideo = '${videoId.replace("'", "")}';
+            var pendingPlay = ${if (autoplay) 1 else 0};
+            var pendingVolume = $volume;
+            var apiLoaded = false;
+
+            setTimeout(function () {
+                if (!apiLoaded && window.KaraokeBridge) window.KaraokeBridge.onApiFailed();
+            }, 9000);
+
+            function onYouTubeIframeAPIReady() {
+                apiLoaded = true;
+                player = new YT.Player('player', {
+                    width: '100%',
+                    height: '100%',
+                    videoId: pendingVideo,
+                    host: 'https://www.youtube.com',
+                    playerVars: {
+                        autoplay: ${if (autoplay) 1 else 0},
+                        controls: 0, rel: 0, modestbranding: 1, playsinline: 1,
+                        iv_load_policy: 3, fs: 0, disablekb: 1,
+                        enablejsapi: 1,
+                        origin: 'https://openkaraoke.app'
+                    },
+                    events: {
+                        onReady: function (e) {
+                            e.target.setVolume(pendingVolume);
+                            if (pendingPlay) e.target.playVideo();
+                            if (window.KaraokeBridge) window.KaraokeBridge.onReady();
+                        },
+                        onStateChange: function (e) {
+                            if (!window.KaraokeBridge) return;
+                            if (e.data === YT.PlayerState.ENDED) window.KaraokeBridge.onEnded();
+                            if (e.data === YT.PlayerState.PLAYING) window.KaraokeBridge.onPlaying();
+                        },
+                        onError: function (e) { window.KaraokeBridge.onError(e.data); }
+                    }
+                });
+            }
+
+            window.loadSong = function (id, play) {
+                pendingVideo = id; pendingPlay = play;
+                if (!player || !player.loadVideoById) return;
+                if (play) player.loadVideoById(id); else player.cueVideoById(id);
+            };
+            window.setPlaying = function (play) {
+                pendingPlay = play;
+                if (!player || !player.playVideo) return;
+                if (play) player.playVideo(); else player.pauseVideo();
+            };
+            window.setPlayerVolume = function (v) {
+                pendingVolume = v;
+                if (player && player.setVolume) player.setVolume(v);
+            };
+            window.addEventListener('online', function () { if (!player) location.reload(); });
+        </script>
+        <script src="https://www.youtube.com/iframe_api"
+                onerror="if (window.KaraokeBridge) window.KaraokeBridge.onApiFailed();"></script>
+    </body>
+    </html>
+""".trimIndent()
+
+/**
+ * Modes 2 and 3: a bare embed iframe controlled by `postMessage` — no `iframe_api`
+ * script at all. `enablejsapi=1` makes the player emit `onStateChange` messages, so
+ * we still detect playback, end-of-video and errors.
+ */
+private fun buildIframeHtml(videoId: String, host: String, autoplay: Boolean): String {
+    val params = buildString {
+        append("enablejsapi=1")
+        append("&playsinline=1&controls=0&rel=0&modestbranding=1&iv_load_policy=3&fs=0")
+        append("&origin=https%3A%2F%2Fopenkaraoke.app")
+        if (autoplay) append("&autoplay=1&mute=0")
+    }
     return """
         <!DOCTYPE html>
         <html>
         <head>
-            <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
             <meta name="referrer" content="strict-origin-when-cross-origin">
-            <style>
-                html, body {
-                    margin: 0;
-                    padding: 0;
-                    width: 100%;
-                    height: 100%;
-                    background: #000000;
-                    overflow: hidden;
-                }
-                /* Keep the player in its native 16:9 frame and centre it, so a
-                   differently-shaped container never squashes the picture. */
-                #stage {
-                    position: absolute;
-                    inset: 0;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                }
-                #frame {
-                    position: relative;
-                    width: 100%;
-                    aspect-ratio: 16 / 9;
-                    max-height: 100%;
-                }
-                #player {
-                    width: 100%;
-                    height: 100%;
-                }
-                iframe { border: 0; }
-            </style>
+            <style>$STAGE_CSS</style>
         </head>
         <body>
-            <div id="stage"><div id="frame"><div id="player"></div></div></div>
+            <div id="stage"><div id="frame">
+                <iframe id="ytframe"
+                        src="$host/embed/$videoId?$params"
+                        allow="autoplay; encrypted-media; picture-in-picture"
+                        allowfullscreen></iframe>
+            </div></div>
             <script>
-                var player = null;
-                var pendingVideo = '$initialVideoId';
-                var pendingPlay = $autoplay;
-                var pendingVolume = $initialVolume;
-                var apiLoaded = false;
+                var frame = document.getElementById('ytframe');
+                var origin = '$host';
+                var ready = false;
+                var playing = ${if (autoplay) "true" else "false"};
 
-                // Watchdog: the API script is fetched from youtube.com; on a flaky
-                // connection the callback never fires and the stage stays black.
-                setTimeout(function () {
-                    if (!apiLoaded && window.KaraokeBridge && window.KaraokeBridge.onApiFailed) {
-                        window.KaraokeBridge.onApiFailed();
-                    }
-                }, 9000);
-
-                function onYouTubeIframeAPIReady() {
-                    apiLoaded = true;
-                    player = new YT.Player('player', {
-                        width: '100%',
-                        height: '100%',
-                        videoId: pendingVideo,
-                        playerVars: {
-                            autoplay: $autoVal,
-                            controls: 0,
-                            rel: 0,
-                            modestbranding: 1,
-                            playsinline: 1,
-                            iv_load_policy: 3,
-                            fs: 0,
-                            disablekb: 1,
-                            origin: 'https://openkaraoke.app'
-                        },
-                        events: {
-                            onReady: function (event) {
-                                event.target.setVolume(pendingVolume);
-                                if (pendingPlay) {
-                                    event.target.playVideo();
-                                }
-                                if (window.KaraokeBridge) {
-                                    window.KaraokeBridge.onReady();
-                                }
-                            },
-                            onStateChange: function (event) {
-                                if (event.data === YT.PlayerState.ENDED && window.KaraokeBridge) {
-                                    window.KaraokeBridge.onEnded();
-                                }
-                            },
-                            onError: function (event) {
-                                if (window.KaraokeBridge) {
-                                    window.KaraokeBridge.onError(event.data);
-                                }
-                            }
-                        }
-                    });
+                function send(func, args) {
+                    if (!frame || !frame.contentWindow) return;
+                    frame.contentWindow.postMessage(
+                        JSON.stringify({ event: 'command', func: func, args: args || [] }),
+                        origin
+                    );
                 }
 
-                window.loadSong = function (videoId, shouldPlay) {
-                    pendingVideo = videoId;
-                    pendingPlay = shouldPlay;
-                    if (!player || !player.loadVideoById) return;
-                    if (shouldPlay) {
-                        player.loadVideoById(videoId);
-                    } else {
-                        player.cueVideoById(videoId);
-                    }
-                };
+                // Ask the player to start reporting state.
+                var listen = setInterval(function () {
+                    if (!frame || !frame.contentWindow) return;
+                    frame.contentWindow.postMessage(
+                        JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), origin
+                    );
+                }, 250);
 
-                window.setPlaying = function (shouldPlay) {
-                    pendingPlay = shouldPlay;
-                    if (!player || !player.playVideo) return;
-                    if (shouldPlay) {
-                        player.playVideo();
-                    } else {
-                        player.pauseVideo();
-                    }
+                window.setPlaying = function (play) {
+                    playing = play;
+                    send(play ? 'playVideo' : 'pauseVideo');
                 };
+                window.setPlayerVolume = function () { /* no-op outside the JS API */ };
 
-                window.setPlayerVolume = function (vol) {
-                    pendingVolume = vol;
-                    if (player && player.setVolume) {
-                        player.setVolume(vol);
+                window.addEventListener('message', function (e) {
+                    if (e.origin !== origin) return;
+                    var data;
+                    try { data = JSON.parse(e.data); } catch (err) { return; }
+                    if (!data || !data.event) return;
+                    // First sign of life from the player.
+                    if (!ready) {
+                        ready = true;
+                        if (window.KaraokeBridge) window.KaraokeBridge.onReady();
+                        if (playing) send('playVideo');
                     }
-                };
-
-                // If the IFrame API fails to load (offline / blocked), recover once the
-                // page is back online instead of staying black forever.
-                window.addEventListener('online', function () {
-                    if (!player) { location.reload(); }
+                    if (data.event === 'onStateChange') {
+                        if (data.info === 0 && window.KaraokeBridge) window.KaraokeBridge.onEnded();
+                        if (data.info === 1 && window.KaraokeBridge) window.KaraokeBridge.onPlaying();
+                    }
+                    if (data.event === 'onError' && window.KaraokeBridge) {
+                        window.KaraokeBridge.onError(data.info);
+                    }
                 });
+
+                // If the embed never reported back, surface it so the app can escalate.
+                setTimeout(function () {
+                    if (!ready && window.KaraokeBridge) window.KaraokeBridge.onApiFailed();
+                }, 9000);
             </script>
-            <script src="https://www.youtube.com/iframe_api"
-                    onerror="if (window.KaraokeBridge && window.KaraokeBridge.onApiFailed) window.KaraokeBridge.onApiFailed();"></script>
         </body>
         </html>
     """.trimIndent()
