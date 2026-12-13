@@ -455,7 +455,6 @@ private fun TvQueueRow(index: Int, item: QueueItem) {
                 }
             }
         }
-        }
     }
 }
 
