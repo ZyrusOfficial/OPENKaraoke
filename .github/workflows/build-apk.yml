@@ -88,6 +88,33 @@ jobs:
           gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
             --input /tmp/comment.json > /dev/null || true
 
+      - name: Publish APK to the 'debug-latest' release
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
+          echo "APK: $APK"
+          ls -l "$APK"
+          sha256sum "$APK" | tee /tmp/apk.sha256
+          TAG=debug-latest
+          gh release view "$TAG" > /dev/null 2>&1 || \
+            gh release create "$TAG" --target "${GITHUB_SHA}" \
+              --title "Latest debug build" \
+              --notes "Automatically built debug APK from ${{ github.sha }}."
+          gh release upload "$TAG" "$APK#app-debug.apk" --clobber
+          {
+            echo "APK published to release \`$TAG\` for commit ${GITHUB_SHA}."
+            echo ""
+            echo '```'
+            cat /tmp/apk.sha256
+            echo '```'
+          } > /tmp/comment.md
+          jq -Rs '{body: .}' /tmp/comment.md > /tmp/comment.json
+          gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
+            --input /tmp/comment.json > /dev/null || true
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
