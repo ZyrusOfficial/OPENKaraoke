@@ -56,3 +56,6 @@ firebase.json
 # OS
 .DS_Store
 Thumbs.db
+
+# Development signing key for sideloadable debug builds (not a secret: debug only)
+!app/openkaraoke-debug.keystore

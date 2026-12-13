@@ -48,7 +48,9 @@ jobs:
         run: |
           set -o pipefail
           chmod +x ./gradlew
-          ./gradlew :app:assembleDebug --no-daemon 2>&1 | tee /tmp/build.log
+          # Every build gets a higher versionCode so it can update the previous one.
+          ./gradlew :app:assembleDebug -PversionCode=${{ github.run_number }} \
+            --no-daemon 2>&1 | tee /tmp/build.log
 
       - name: Publish build log to job summary
         if: always()
@@ -98,6 +100,9 @@ jobs:
           echo "APK: $APK"
           ls -l "$APK"
           sha256sum "$APK" | tee /tmp/apk.sha256
+          BT=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -n1)
+          "$BT/apksigner" verify --print-certs "$APK" | tee /tmp/apk.certs
+          "$BT/aapt2" dump badging "$APK" | grep -E "^(package|sdkVersion|targetSdkVersion)" | tee /tmp/apk.badging
           TAG=debug-latest
           gh release view "$TAG" > /dev/null 2>&1 || \
             gh release create "$TAG" --target "${GITHUB_SHA}" \
@@ -108,7 +113,12 @@ jobs:
             echo "APK published to release \`$TAG\` for commit ${GITHUB_SHA}."
             echo ""
             echo '```'
-            cat /tmp/apk.sha256
+            cat /tmp/apk.sha256 /tmp/apk.badging
+            echo '```'
+            echo ""
+            echo "Signing certificate (must match on every build):"
+            echo '```'
+            grep -i "certificate SHA-256" /tmp/apk.certs || cat /tmp/apk.certs
             echo '```'
           } > /tmp/comment.md
           jq -Rs '{body: .}' /tmp/comment.md > /tmp/comment.json

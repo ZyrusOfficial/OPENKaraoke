@@ -8,12 +8,31 @@ android {
     namespace = "com.openkaraoke"
     compileSdk = 36
 
+    // A fixed signing key for sideloaded debug builds.
+    //
+    // The default debug keystore is generated per machine (AGP creates
+    // ~/.android/debug.keystore on first build), so every CI runner signs with a
+    // *different* certificate. Android then refuses to update an installed copy
+    // over a differently-signed one ("App not installed" / "Check the APK").
+    // Signing with this checked-in development key makes consecutive CI builds
+    // installable over each other. It is not a secret: it only signs debug builds.
+    signingConfigs {
+        create("sharedDebug") {
+            storeFile = file("openkaraoke-debug.keystore")
+            storePassword = "android"
+            keyAlias = "openkaraoke"
+            keyPassword = "android"
+        }
+    }
+
     defaultConfig {
         applicationId = "com.openkaraoke"
         minSdk = 28
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        // CI passes -PversionCode=<run number> so each published build supersedes
+        // the previous one (Android refuses to install a lower versionCode).
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+        versionName = (project.findProperty("versionName") as String?) ?: "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -28,6 +47,7 @@ android {
         }
         debug {
             isDebuggable = true
+            signingConfig = signingConfigs.getByName("sharedDebug")
         }
     }
 
