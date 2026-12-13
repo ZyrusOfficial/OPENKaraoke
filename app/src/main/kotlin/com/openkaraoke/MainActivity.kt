@@ -590,7 +590,7 @@ class MainActivity : ComponentActivity() {
                     append(if (flagP) " PRESENTATION" else "")
                     append(" ${d.mode?.physicalWidth}x${d.mode?.physicalHeight}")
                     Log.i(TAG, "  display id=${d.displayId} name=${d.name} valid=${d.isValid} " +
-                        "flags=${d.flags} type=${d.type} size=${d.mode?.physicalWidth}x${d.mode?.physicalHeight}")
+                        "flags=${d.flags} size=${d.mode?.physicalWidth}x${d.mode?.physicalHeight}")
                 }
             }
 
