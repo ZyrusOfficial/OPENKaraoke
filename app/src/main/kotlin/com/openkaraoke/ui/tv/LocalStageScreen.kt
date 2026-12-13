@@ -53,7 +53,9 @@ fun LocalStageScreen(
     onToggleQr: () -> Unit,
     onPlayPause: () -> Unit,
     onSkip: () -> Unit,
-    onVideoEnded: () -> Unit = {}
+    onVideoEnded: () -> Unit = {},
+    videoError: String? = null,
+    onVideoError: (String) -> Unit = {}
 ) {
     var controlsVisible by remember { mutableStateOf(true) }
     var interactionTick by remember { mutableStateOf(0) }
@@ -75,7 +77,9 @@ fun LocalStageScreen(
             roomState = roomState,
             showQr = roomState.qrVisible,
             enablePlayer = true,
-            onVideoEnded = onVideoEnded
+            onVideoEnded = onVideoEnded,
+            videoError = videoError,
+            onVideoError = onVideoError
         )
 
         // Transparent tap catcher ON TOP of the stage (and of the WebView), so

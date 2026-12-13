@@ -58,303 +58,304 @@ fun TvScreen(
         // included — at its intended proportions, with black bars absorbing the
         // difference.
         SixteenNineStage(modifier = Modifier.fillMaxSize()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0xFF0B0B14), Color(0xFF050508))
-                    )
-                )
-                .padding(horizontal = 36.dp, vertical = 24.dp) // 5% overscan safe margin
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Top Stage Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.primary
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.MusicNote,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.padding(10.dp).size(30.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Text(
-                            text = "OPENKaraoke",
-                            style = MaterialTheme.typography.displayMedium,
-                            color = MaterialTheme.colorScheme.onBackground
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0xFF0B0B14), Color(0xFF050508))
                         )
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                        ) {
-                            Text(
-                                text = "ROOM ${roomState.roomId}",
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = StagePalette.Gold,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
-
+                    )
+                    .padding(horizontal = 36.dp, vertical = 24.dp) // 5% overscan safe margin
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Top Stage Header
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val activeMics = roomState.guests.count { it.isMicOn }
-                        if (activeMics > 0) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primary
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.padding(10.dp).size(30.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Text(
+                                text = "OPENKaraoke",
+                                style = MaterialTheme.typography.displayMedium,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Spacer(modifier = Modifier.width(14.dp))
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = StagePalette.Emerald.copy(alpha = 0.2f),
-                                border = BorderStroke(1.dp, StagePalette.Emerald)
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                            ) {
+                                Text(
+                                    text = "ROOM ${roomState.roomId}",
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = StagePalette.Gold,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            val activeMics = roomState.guests.count { it.isMicOn }
+                            if (activeMics > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = StagePalette.Emerald.copy(alpha = 0.2f),
+                                    border = BorderStroke(1.dp, StagePalette.Emerald)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Mic,
+                                            contentDescription = null,
+                                            tint = StagePalette.Emerald,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "$activeMics LIVE",
+                                            style = MaterialTheme.typography.bodyLarge.copy(
+                                                fontSize = 20.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = StagePalette.Emerald
+                                        )
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Mic,
+                                        imageVector = Icons.Default.People,
                                         contentDescription = null,
-                                        tint = StagePalette.Emerald,
-                                        modifier = Modifier.size(22.dp)
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(24.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "$activeMics LIVE",
-                                        style = MaterialTheme.typography.bodyLarge.copy(
-                                            fontSize = 20.sp,
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        color = StagePalette.Emerald
+                                        text = "${roomState.guestCount} ${if (roomState.guestCount == 1) "Guest" else "Guests"}",
+                                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 22.sp),
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
-                                }
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.People,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "${roomState.guestCount} ${if (roomState.guestCount == 1) "Guest" else "Guests"}",
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 22.sp),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(18.dp))
-
-                // Main Content Row: Stage Player + Up Next Side Panel
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(20.dp)
-                ) {
-                    // Left: Video Stage
-                    Surface(
-                        modifier = Modifier
-                            .weight(2.2f)
-                            .fillMaxHeight(),
-                        shape = RoundedCornerShape(24.dp),
-                        color = Color.Black,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                    ) {
-                        val currentSong = roomState.currentSong
-                        if (currentSong == null) {
-                            EmptyStageView(
-                                qrData = qrData,
-                                addressLabel = "$hostIp:${roomState.hostPort}"
-                            )
-                        } else {
-                            Box(modifier = Modifier.fillMaxSize()) {
-                                if (enablePlayer) {
-                                    YouTubePlayerView(
-                                        videoId = currentSong.videoId,
-                                        isPlaying = roomState.isPlaying,
-                                        volume = roomState.volume,
-                                        onVideoEnded = onVideoEnded,
-                                        onVideoError = onVideoError,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else if (videoError != null) {
-                                    // The player is owned elsewhere (external display);
-                                    // surface its failure here instead of a black box.
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(24.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = videoError,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = StagePalette.TextSecondary
-                                        )
-                                    }
-                                }
-
-                                // Lower-third Now Playing overlay
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .fillMaxWidth()
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(Color.Transparent, Color(0xD9000000))
-                                            )
-                                        )
-                                        .padding(20.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = if (roomState.isPlaying) MaterialTheme.colorScheme.primary else StagePalette.Gold
-                                        ) {
-                                            Icon(
-                                                imageVector = if (roomState.isPlaying) Icons.Default.PlayArrow else Icons.Default.Pause,
-                                                contentDescription = null,
-                                                tint = Color.White,
-                                                modifier = Modifier.padding(10.dp).size(28.dp)
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(16.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = currentSong.title,
-                                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 30.sp),
-                                                color = Color.White,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            val subtitle = buildString {
-                                                append(currentSong.channel)
-                                                if (!currentSong.addedBy.isNullOrBlank()) {
-                                                    append("  •  Added by ${currentSong.addedBy}")
-                                                }
-                                            }
-                                            Text(
-                                                text = subtitle,
-                                                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 22.sp),
-                                                color = StagePalette.TextSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
                                 }
                             }
                         }
                     }
 
-                    // Right: Up Next + Join QR Panel
-                    Column(
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    // Main Content Row: Stage Player + Up Next Side Panel
+                    Row(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxHeight(),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                            .fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp)
                     ) {
+                        // Left: Video Stage
                         Surface(
                             modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
+                                .weight(2.2f)
+                                .fillMaxHeight(),
                             shape = RoundedCornerShape(24.dp),
-                            color = MaterialTheme.colorScheme.surface,
+                            color = Color.Black,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(20.dp)
-                            ) {
-                                Text(
-                                    text = "Up Next",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 30.sp),
-                                    color = MaterialTheme.colorScheme.primary
+                            val currentSong = roomState.currentSong
+                            if (currentSong == null) {
+                                EmptyStageView(
+                                    qrData = qrData,
+                                    addressLabel = "$hostIp:${roomState.hostPort}"
                                 )
-                                Spacer(modifier = Modifier.height(14.dp))
-
-                                if (roomState.queue.isEmpty()) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = "Queue is open — add your song!",
-                                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 24.sp),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    if (enablePlayer) {
+                                        YouTubePlayerView(
+                                            videoId = currentSong.videoId,
+                                            isPlaying = roomState.isPlaying,
+                                            volume = roomState.volume,
+                                            onVideoEnded = onVideoEnded,
+                                            onVideoError = onVideoError,
+                                            modifier = Modifier.fillMaxSize()
                                         )
+                                    } else if (videoError != null) {
+                                        // The player is owned elsewhere (external display);
+                                        // surface its failure here instead of a black box.
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(24.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = videoError,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = StagePalette.TextSecondary
+                                            )
+                                        }
                                     }
-                                } else {
-                                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        roomState.queue.take(4).forEachIndexed { index, item ->
-                                            TvQueueRow(index = index, item = item)
+
+                                    // Lower-third Now Playing overlay
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .fillMaxWidth()
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    listOf(Color.Transparent, Color(0xD9000000))
+                                                )
+                                            )
+                                            .padding(20.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = if (roomState.isPlaying) MaterialTheme.colorScheme.primary else StagePalette.Gold
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (roomState.isPlaying) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.padding(10.dp).size(28.dp)
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(16.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = currentSong.title,
+                                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 30.sp),
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                val subtitle = buildString {
+                                                    append(currentSong.channel)
+                                                    if (!currentSong.addedBy.isNullOrBlank()) {
+                                                        append("  •  Added by ${currentSong.addedBy}")
+                                                    }
+                                                }
+                                                Text(
+                                                    text = subtitle,
+                                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 22.sp),
+                                                    color = StagePalette.TextSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
 
-                        if (showQrBadge && roomState.currentSong != null) {
+                        // Right: Up Next + Join QR Panel
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
                             Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
                                 shape = RoundedCornerShape(24.dp),
                                 color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                modifier = Modifier.fillMaxWidth()
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(20.dp)
                                 ) {
-                                    QrBadge(
-                                        data = qrData,
-                                        sizeDp = 110.dp
+                                    Text(
+                                        text = "Up Next",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 30.sp),
+                                        color = MaterialTheme.colorScheme.primary
                                     )
-                                    Spacer(modifier = Modifier.width(16.dp))
-                                    Column {
-                                        Text(
-                                            text = "Scan to Join",
-                                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 26.sp),
-                                            color = MaterialTheme.colorScheme.onSurface
+                                    Spacer(modifier = Modifier.height(14.dp))
+
+                                    if (roomState.queue.isEmpty()) {
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "Queue is open — add your song!",
+                                                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 24.sp),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    } else {
+                                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            roomState.queue.take(4).forEachIndexed { index, item ->
+                                                TvQueueRow(index = index, item = item)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (showQrBadge && roomState.currentSong != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(24.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        QrBadge(
+                                            data = qrData,
+                                            sizeDp = 110.dp
                                         )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = "$hostIp:${roomState.hostPort}",
-                                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 20.sp),
-                                            color = StagePalette.Gold
-                                        )
+                                        Spacer(modifier = Modifier.width(16.dp))
+                                        Column {
+                                            Text(
+                                                text = "Scan to Join",
+                                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 26.sp),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = "$hostIp:${roomState.hostPort}",
+                                                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 20.sp),
+                                                color = StagePalette.Gold
+                                            )
+                                        }
                                     }
                                 }
                             }
