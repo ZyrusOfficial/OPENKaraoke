@@ -90,13 +90,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ ! -f /tmp/build.log ]; then exit 0; fi
-          excerpt=$(grep -E "^(e: |Failed to|\* What went wrong|Execution failed|Caused by:)|error:" /tmp/build.log | head -n 120 || true)
-          if [ -z "$excerpt" ]; then excerpt=$(tail -n 120 /tmp/build.log); fi
-          {
-            echo "assembleDebug log excerpt:"
-            printf '%s\n' "$excerpt"
-          } > /tmp/comment.md
+          if [ ! -f /tmp/build.log ] && [ ! -f /tmp/test.log ]; then exit 0; fi
+          : > /tmp/comment.md
+          if [ -f /tmp/test.log ]; then
+            test_excerpt=$(grep -E "(^e: |Unresolved|FAILED|tests? failed|expected:|actual:|AssertionError|> Task :app:test.*FAILED)" /tmp/test.log | head -n 120 || true)
+            if [ -n "$test_excerpt" ]; then
+              printf 'unit test excerpt:\n%s\n\n' "$test_excerpt" >> /tmp/comment.md
+            fi
+          fi
+          if [ -f /tmp/build.log ]; then
+            excerpt=$(grep -E "^(e: |Failed to|\* What went wrong|Execution failed|Caused by:)|error:" /tmp/build.log | head -n 120 || true)
+            if [ -z "$excerpt" ]; then excerpt=$(tail -n 120 /tmp/build.log); fi
+            printf 'assembleDebug log excerpt:\n%s\n' "$excerpt" >> /tmp/comment.md
+          fi
           jq -Rs '{body: .}' /tmp/comment.md > /tmp/comment.json
           gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
             --input /tmp/comment.json > /dev/null || true
