@@ -4,6 +4,7 @@ import android.content.Context
 import com.openkaraoke.audio.AudioPlayer
 import com.openkaraoke.audio.MicStreamer
 import com.openkaraoke.room.RoomManager
+import com.openkaraoke.youtube.ApiKeyPool
 import com.openkaraoke.youtube.YouTubeApi
 
 /**
@@ -13,6 +14,7 @@ object AppContainer {
 
     private const val PREFS_NAME = "openkaraoke_prefs"
     private const val KEY_YT_API = "youtube_api_key"
+    private const val KEY_YT_API_KEYS = "youtube_api_keys"
     private const val KEY_GUEST_NAME = "guest_name"
     private const val KEY_LAST_HOST = "last_host_ip"
     private const val KEY_FORCE_MIRRORED_STAGE = "force_mirrored_stage"
@@ -28,27 +30,53 @@ object AppContainer {
     }
 
     fun getYouTubeApi(context: Context): YouTubeApi {
-        val savedKey = getSavedApiKey(context)
         val current = youTubeApi
         if (current != null) return current
-        return YouTubeApi(savedKey).also { youTubeApi = it }
+        // The pool is rebuilt from disk on first use, so a key added in a previous
+        // session keeps working without the user re-entering it.
+        val pool = ApiKeyPool(getSavedApiKeys(context))
+        return YouTubeApi(pool).also { youTubeApi = it }
     }
 
-    fun saveApiKey(context: Context, apiKey: String) {
-        val trimmed = apiKey.trim()
+    /**
+     * Every key the host has added, oldest first.
+     *
+     * Migrates the single-key value written by older builds, so an existing user does not
+     * silently lose their key when they update.
+     */
+    fun getSavedApiKeys(context: Context): List<String> {
+        val prefs = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val stored = prefs.getString(KEY_YT_API_KEYS, null)
+        if (stored != null) {
+            return stored.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        }
+        val legacy = prefs.getString(KEY_YT_API, "").orEmpty().trim()
+        if (legacy.isEmpty()) return emptyList()
+        prefs.edit().putString(KEY_YT_API_KEYS, legacy).remove(KEY_YT_API).apply()
+        return listOf(legacy)
+    }
+
+    /** Replaces the whole key list (add/remove in the settings screen). */
+    fun saveApiKeys(context: Context, keys: List<String>) {
+        val clean = keys.map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_YT_API, trimmed)
+            .putString(KEY_YT_API_KEYS, clean.joinToString("\n"))
+            .remove(KEY_YT_API)
             .apply()
-        youTubeApi = YouTubeApi(trimmed)
+        youTubeApi = YouTubeApi(ApiKeyPool(clean))
     }
 
-    fun getSavedApiKey(context: Context): String {
-        return context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_YT_API, "")
-            .orEmpty()
+    /** First key, for the one-line "is a key configured" checks in the UI. */
+    fun getSavedApiKey(context: Context): String = getSavedApiKeys(context).firstOrNull().orEmpty()
+
+    /** Legacy entry point: saves a single key, replacing whatever was there. */
+    fun saveApiKey(context: Context, apiKey: String) {
+        saveApiKeys(context, listOf(apiKey))
     }
 
     fun saveGuestName(context: Context, name: String) {

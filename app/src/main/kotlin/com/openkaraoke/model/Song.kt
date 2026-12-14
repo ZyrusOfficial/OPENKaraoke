@@ -67,11 +67,20 @@ data class RoomState(
     val guestMicMuted: Boolean = false,
     /** Random per-room token carried in the QR so guests reach the right host. */
     val roomToken: String = "",
+    /**
+     * The guest currently holding the host's PIN, if any. That guest may use the
+     * transport controls from their own phone; everyone else may not.
+     */
+    val masterGuestId: String? = null,
     val hasYouTubeApiKey: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     val guestCount: Int
         get() = guests.size
+
+    /** Display name of the guest holding master control, or null. */
+    val masterGuestName: String?
+        get() = masterGuestId?.let { id -> guests.firstOrNull { it.id == id }?.name }
 }
 
 @Serializable
@@ -88,7 +97,13 @@ sealed class ClientToHost {
         /** Room token from the QR, when the guest scanned one. */
         val roomToken: String = "",
         /** Guest's capture sample rate, so the host can play the right format. */
-        val sampleRate: Int = 0
+        val sampleRate: Int = 0,
+        /**
+         * Wire protocol the guest speaks. A guest from an older APK that does not send
+         * this field is treated as version 1 and refused with an explanation, instead of
+         * being half-connected and silently missing messages it does not understand.
+         */
+        val protocolVersion: Int = 1
     ) : ClientToHost()
     @Serializable
     data class Leave(val guestId: String) : ClientToHost()
@@ -114,6 +129,23 @@ sealed class ClientToHost {
     data class RequestQr(val guestId: String) : ClientToHost()
     @Serializable
     data class SearchSongs(val query: String, val requestId: String, val guestId: String) : ClientToHost()
+
+    /** Latency probe. The host answers immediately; the guest measures the round trip. */
+    @Serializable
+    data class Ping(val seq: Long, val sentAtMs: Long) : ClientToHost()
+
+    /**
+     * "I typed the PIN shown on the TV; give me the transport controls."
+     *
+     * The PIN itself never has to be true — the host answers yes or no, with a reason
+     * and a wait when it is throttling.
+     */
+    @Serializable
+    data class RequestMaster(val pin: String) : ClientToHost()
+
+    /** Hands master control back voluntarily. */
+    @Serializable
+    data class ReleaseMaster : ClientToHost()
 }
 
 @Serializable
@@ -132,5 +164,25 @@ sealed class HostToClient {
     data class AudioConfig(val sampleRate: Int, val frameSamples: Int) : HostToClient()
     /** Answer to a [ClientToHost.Join]: accepted, or bounced to the right room. */
     @Serializable
-    data class JoinRejected(val reason: String, val hostRoomId: String) : HostToClient()
+    data class JoinRejected(
+        val reason: String,
+        val hostRoomId: String,
+        /** True when the guest should update the app rather than retry. */
+        val needsUpdate: Boolean = false
+    ) : HostToClient()
+
+    /** Answer to [ClientToHost.Ping], echoed so the guest can compute RTT. */
+    @Serializable
+    data class Pong(val seq: Long, val sentAtMs: Long, val hostReceivedAtMs: Long) : HostToClient()
+
+    /** Answer to [ClientToHost.RequestMaster]. [expiresAtMs] 0 means "no master control". */
+    @Serializable
+    data class MasterGranted(val expiresAtMs: Long) : HostToClient()
+
+    @Serializable
+    data class MasterDenied(val reason: String, val retryAfterMs: Long = 0) : HostToClient()
+
+    /** Someone (possibly this guest) now holds or released the host PIN. */
+    @Serializable
+    data class MasterChanged(val guestId: String?, val guestName: String?) : HostToClient()
 }

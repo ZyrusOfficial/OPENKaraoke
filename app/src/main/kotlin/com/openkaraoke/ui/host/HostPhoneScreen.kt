@@ -1,10 +1,21 @@
 package com.openkaraoke.ui.host
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -12,47 +23,66 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tv
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.openkaraoke.model.Guest
-import com.openkaraoke.model.QueueItem
 import com.openkaraoke.model.RoomState
 import com.openkaraoke.model.Song
-import com.openkaraoke.ui.components.QrBadge
+import com.openkaraoke.ui.components.EmptyState
+import com.openkaraoke.ui.components.Hairline
+import com.openkaraoke.ui.components.SectionLabel
 import com.openkaraoke.ui.components.SongSearchPanel
-import com.openkaraoke.ui.components.SongThumbnail
+import com.openkaraoke.ui.components.StatusPill
+import com.openkaraoke.ui.components.Tone
 import com.openkaraoke.ui.theme.OpenKaraokeTheme
+import com.openkaraoke.ui.theme.Space
 import com.openkaraoke.ui.theme.StagePalette
 import com.openkaraoke.ui.tv.TvScreen
 import kotlin.math.roundToInt
 
 /**
- * Host phone screen — remote control + queue/guest management + optional in-app TV preview.
+ * Host console, redesigned.
+ *
+ * Information order matches what the host actually does, in this order:
+ *
+ *  1. **what is playing** (the one thing always read from across the room),
+ *  2. **transport** (pinned at the bottom, thumb-reachable, 56 dp),
+ *  3. **who is here** and the invite code,
+ *  4. **the queue** — the only long, scrolling part,
+ *  5. **settings**, folded away: TV output, stretch fix, status bar, microphones,
+ *     display diagnostics.
+ *
+ * The old screen put four bordered cards of setup toggles above the song, so the host had
+ * to scroll past diagnostics to see what was playing. That is the specific mistake this
+ * rewrite undoes: chrome last, music first.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HostPhoneScreen(
     roomState: RoomState = RoomState(roomId = "DEMO"),
@@ -63,7 +93,6 @@ fun HostPhoneScreen(
     onToggleSquashForMirror: () -> Unit = {},
     onToggleStatus: () -> Unit = {},
     onToggleGuestMics: () -> Unit = {},
-    /** Name of a guest who asked the host to move on, if any. */
     pendingNextRequester: String? = null,
     onClearNextRequest: () -> Unit = {},
     displayDiagnostics: String = "",
@@ -72,6 +101,9 @@ fun HostPhoneScreen(
     onResumePlayback: () -> Unit = {},
     onToggleOutputMode: () -> Unit = {},
     onShowStage: () -> Unit = {},
+    hasPin: Boolean = false,
+    onOpenPinSettings: () -> Unit = {},
+    onRevokeMaster: () -> Unit = {},
     searchQuery: String = "",
     onSearchQueryChange: (String) -> Unit = {},
     searchResults: List<Song> = emptyList(),
@@ -86,467 +118,67 @@ fun HostPhoneScreen(
     onRemoveSong: (Int) -> Unit = {},
     onMoveSongUp: (Int) -> Unit = {},
     onVideoEnded: () -> Unit = {},
-    onLeaveRoom: () -> Unit = {}
+    onLeaveRoom: () -> Unit = {},
 ) {
     val hostIp = roomState.hostIp.ifBlank { "0.0.0.0" }
+    val hostAddress = "$hostIp:${roomState.hostPort}"
     // The token in the query string is what makes a second host on the same Wi-Fi
     // unambiguous: a guest scanning this code lands in *this* room or is told why not.
-    val qrData = "http://$hostIp:${roomState.hostPort}/join" +
+    val qrData = "http://$hostAddress/join" +
         if (roomState.roomToken.isNotBlank()) "?room=${roomState.roomToken}" else ""
+
     var showAddSongSheet by remember { mutableStateOf(false) }
     var showTvPreview by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var showEndConfirm by remember { mutableStateOf(false) }
 
     OpenKaraokeTheme {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ),
-                    title = {
-                        Column {
-                            Text(
-                                text = "Host Stage • ${roomState.roomId}",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = "$hostIp:${roomState.hostPort} • ${roomState.guestCount} ${if (roomState.guestCount == 1) "guest" else "guests"}",
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    },
-                    actions = {
-                        IconButton(onClick = { showTvPreview = true }) {
-                            Icon(
-                                imageVector = Icons.Default.Tv,
-                                contentDescription = "Preview TV Stage",
-                                tint = if (hasExternalTv) StagePalette.Emerald else StagePalette.Gold
-                            )
-                        }
-                        IconButton(onClick = onToggleQr) {
-                            Icon(
-                                imageVector = if (roomState.qrVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = if (roomState.qrVisible) "Hide QR" else "Show QR"
-                            )
-                        }
-                        IconButton(onClick = onLeaveRoom) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ExitToApp,
-                                contentDescription = "End Room"
-                            )
-                        }
-                    }
+                HostConsoleBar(
+                    roomState = roomState,
+                    hostAddress = hostAddress,
+                    onToggleQr = onToggleQr,
+                    onOpenSettings = { showSettings = true },
+                    onEndRoom = { showEndConfirm = true }
                 )
             },
             bottomBar = {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                                contentDescription = "Volume",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Slider(
-                                value = roomState.volume,
-                                onValueChange = onVolumeChanged,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 8.dp)
-                            )
-                            Text(
-                                text = "${(roomState.volume * 100).roundToInt()}%",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.width(44.dp)
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Button(
-                                onClick = onPlayPause,
-                                enabled = roomState.currentSong != null || roomState.queue.isNotEmpty(),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1.3f)
-                                    .height(52.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (roomState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = if (roomState.isPlaying) "Pause" else "Play"
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = if (roomState.isPlaying) "Pause" else "Play",
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = onSkip,
-                                enabled = roomState.currentSong != null || roomState.queue.isNotEmpty(),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(52.dp)
-                            ) {
-                                Icon(imageVector = Icons.Default.SkipNext, contentDescription = "Skip")
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Skip")
-                            }
-                        }
-                    }
-                }
+                TransportBar(
+                    roomState = roomState,
+                    onPlayPause = onPlayPause,
+                    onSkip = onSkip,
+                    onVolumeChanged = onVolumeChanged
+                )
             }
         ) { padding ->
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                contentPadding = PaddingValues(horizontal = Space.lg, vertical = Space.md),
+                verticalArrangement = Arrangement.spacedBy(Space.md)
             ) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Tv,
-                                contentDescription = null,
-                                tint = if (hasExternalTv && !forceMirroredStage) StagePalette.Emerald else StagePalette.Gold
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = tvOutputModeLabel.ifBlank { "TV output" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = onToggleOutputMode) {
-                                Text(if (forceMirroredStage || !hasExternalTv) "Use TV" else "Use phone")
-                            }
-                        }
-                        if (displayDiagnostics.isNotBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(top = 8.dp)
-                                    .fillMaxWidth()
-                                    .height(1.dp)
-                                    .background(MaterialTheme.colorScheme.outline)
-                            )
-                            Text(
-                                text = displayDiagnostics,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(
-                                    start = 14.dp, end = 14.dp, top = 8.dp, bottom = 12.dp
-                                )
-                            )
-                        }
-                    }
-                }
-
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.SwapHoriz,
-                                    contentDescription = null,
-                                    tint = if (squashForMirror) StagePalette.Emerald else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Stretch fix for this TV",
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                    Text(
-                                        text = if (squashForMirror) {
-                                            "On — the picture is pre-squashed to this screen so the TV restores 16:9"
-                                        } else {
-                                            "Off — turn on if the TV picture looks too wide or stretched"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Switch(checked = squashForMirror, onCheckedChange = { onToggleSquashForMirror() })
-                            }
-                            HorizontalDivider(
-                                modifier = Modifier.padding(vertical = 10.dp),
-                                color = MaterialTheme.colorScheme.outline
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.Subtitles,
-                                    contentDescription = null,
-                                    tint = if (roomState.showStatus) StagePalette.Emerald else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Now-playing bar on TV",
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                    Text(
-                                        text = "Off keeps the video full screen; the QR badge is unaffected",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Switch(checked = roomState.showStatus, onCheckedChange = { onToggleStatus() })
-                            }
-                        }
-                    }
-                }
-
-                if (!hasExternalTv) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, StagePalette.Gold.copy(alpha = 0.45f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Default.Tv,
-                                        contentDescription = null,
-                                        tint = StagePalette.Gold
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = "The stage is drawn on this phone and mirrored to the TV — landscape keeps it 16:9.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = StagePalette.Gold,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = onShowStage,
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Tv,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Send stage to TV")
-                                    }
-                                    OutlinedButton(
-                                        onClick = { showTvPreview = true },
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        Text("Preview")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // QR invite card mirrors the host's choice exactly: if the host hides
-                // the QR it disappears here too (no guest-count override), so the TV
-                // badge and this card never disagree.
-                if (roomState.qrVisible) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(16.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                QrBadge(
-                                    data = qrData,
-                                    sizeDp = 108.dp
-                                )
-                                Spacer(modifier = Modifier.width(16.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (roomState.guestCount == 0) "Waiting for Guests…" else "Invite Friends",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = "Scan QR or enter $hostIp:${roomState.hostPort}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Room-wide microphone control: the panic button when a room starts to
-                // feed back, and the fair way to hand out turns.
-                if (roomState.guests.isNotEmpty()) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = if (roomState.guestMicMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                                    contentDescription = null,
-                                    tint = if (roomState.guestMicMuted) MaterialTheme.colorScheme.error else StagePalette.Emerald
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Guest microphones",
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                    Text(
-                                        text = if (roomState.guestMicMuted) {
-                                            "Muted at the speaker — nothing from singers is playing"
-                                        } else {
-                                            "${roomState.guests.count { it.isMicOn }} of ${roomState.guestCount} live"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Switch(
-                                    checked = !roomState.guestMicMuted,
-                                    onCheckedChange = { onToggleGuestMics() }
-                                )
-                            }
-                        }
+                if (autoAdvancePaused) {
+                    item(key = "paused") {
+                        PlaybackHeldCard(onResume = onResumePlayback, onSkip = onSkip)
                     }
                 }
 
                 if (pendingNextRequester != null) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = StagePalette.Gold.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, StagePalette.Gold.copy(alpha = 0.5f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Text(
-                                    text = "$pendingNextRequester asked for the next song",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = StagePalette.Gold
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = {
-                                            onSkip()
-                                            onClearNextRequest()
-                                        },
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        Icon(Icons.Default.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Move on")
-                                    }
-                                    OutlinedButton(
-                                        onClick = onClearNextRequest,
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        Text("Let it finish")
-                                    }
-                                }
-                            }
-                        }
+                    item(key = "next-request") {
+                        NextRequestCard(
+                            requester = pendingNextRequester,
+                            onMoveOn = { onSkip(); onClearNextRequest() },
+                            onWait = onClearNextRequest
+                        )
                     }
                 }
 
-                // Connected Guests strip
-                if (roomState.guests.isNotEmpty()) {
-                    item {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            items(roomState.guests, key = { it.id }) { guest ->
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = if (guest.isMicOn) StagePalette.Emerald.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (guest.isMicOn) StagePalette.Emerald else MaterialTheme.colorScheme.outline
-                                    )
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (guest.isMicOn) {
-                                            Icon(
-                                                imageVector = Icons.Default.Mic,
-                                                contentDescription = "Mic On",
-                                                tint = StagePalette.Emerald,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                        }
-                                        Text(
-                                            text = guest.name,
-                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Now Playing Card
-                item {
-                    NowPlayingCard(
+                item(key = "now") {
+                    NowPlayingPanel(
                         song = roomState.currentSong,
                         isPlaying = roomState.isPlaying,
                         videoError = videoError,
@@ -554,100 +186,106 @@ fun HostPhoneScreen(
                     )
                 }
 
-                if (autoAdvancePaused) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Text(
-                                    text = "Playback keeps failing",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "Several songs in a row could not play, so the queue has " +
-                                        "been held instead of being skipped through. Check this " +
-                                        "device's internet connection.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = onResumePlayback,
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text("Resume")
-                                    }
-                                    OutlinedButton(
-                                        onClick = onSkip,
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        Text("Skip song")
-                                    }
-                                }
+                item(key = "people-label") {
+                    SectionLabel(
+                        text = if (roomState.guestCount == 0) "Nobody here yet" else
+                            "${roomState.guestCount} ${if (roomState.guestCount == 1) "guest" else "guests"}",
+                        trailing = if (roomState.masterGuestName != null) {
+                            {
+                                StatusPill(text = "${roomState.masterGuestName} has control", tone = Tone.Good)
                             }
-                        }
+                        } else null
+                    )
+                }
+
+                item(key = "people") {
+                    GuestStrip(roomState = roomState, onOpenPin = onOpenPinSettings, hasPin = hasPin)
+                }
+
+                if (roomState.qrVisible) {
+                    item(key = "invite") {
+                        InvitePanel(
+                            qrData = qrData,
+                            hostAddress = hostAddress,
+                            guestCount = roomState.guestCount,
+                            onHideQr = onToggleQr
+                        )
                     }
                 }
 
-                // Queue Header + Add Song CTA
-                item {
+                item(key = "queue-header") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Up Next (${roomState.queue.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        FilledTonalButton(
+                        SectionLabel(text = "Up next · ${roomState.queue.size}")
+                        OutlinedButton(
                             onClick = { showAddSongSheet = true },
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.heightIn(min = 44.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Add,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Add Song")
+                            Spacer(Modifier.width(Space.xs))
+                            Text("Add song", style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
 
                 if (roomState.queue.isEmpty()) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Queue is empty. Tap \"Add Song\" or let guests pick songs from their phones!",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(20.dp)
-                            )
-                        }
+                    item(key = "queue-empty") {
+                        EmptyState(
+                            title = "The queue is empty",
+                            body = "Add a song yourself, or let guests pick from their phones — " +
+                                "they show up here in a few seconds.",
+                            actionLabel = "Add a song",
+                            onAction = { showAddSongSheet = true }
+                        )
                     }
                 } else {
                     items(items = roomState.queue, key = { "${it.position}_${it.song.videoId}" }) { item ->
-                        QueueItemRow(
+                        QueueRow(
                             item = item,
+                            isFirst = item.position == 0,
                             onRemove = { onRemoveSong(item.position) },
                             onMoveUp = { onMoveSongUp(item.position) }
                         )
                     }
+                }
+
+                if (showSettings) {
+                    item(key = "settings") {
+                        RoomSettingsPanel(
+                            roomState = roomState,
+                            hasExternalTv = hasExternalTv,
+                            tvOutputModeLabel = tvOutputModeLabel,
+                            forceMirroredStage = forceMirroredStage,
+                            squashForMirror = squashForMirror,
+                            onToggleSquashForMirror = onToggleSquashForMirror,
+                            onToggleStatus = onToggleStatus,
+                            onToggleGuestMics = onToggleGuestMics,
+                            onToggleOutputMode = onToggleOutputMode,
+                            onShowStage = onShowStage,
+                            onPreviewTv = { showTvPreview = true },
+                            hasPin = hasPin,
+                            onOpenPinSettings = onOpenPinSettings,
+                            onRevokeMaster = onRevokeMaster,
+                            displayDiagnostics = displayDiagnostics
+                        )
+                    }
+                }
+
+                item(key = "footer") {
+                    Spacer(Modifier.height(Space.sm))
+                    Text(
+                        text = "Room ${roomState.roomId} · ${if (hasExternalTv && !forceMirroredStage) "TV display" else "mirrored stage"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -661,27 +299,37 @@ fun HostPhoneScreen(
             Surface(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(12.dp),
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.background,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    .padding(Space.sm),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.background
             ) {
-                Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(Space.lg),
+                    verticalArrangement = Arrangement.spacedBy(Space.md)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Add Song to Queue",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Column {
+                            Text(
+                                text = "Add a song",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "It starts playing if nothing is on.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         IconButton(onClick = { showAddSongSheet = false }) {
                             Icon(Icons.Default.Close, contentDescription = "Close")
                         }
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
                     SongSearchPanel(
                         query = searchQuery,
                         onQueryChange = onSearchQueryChange,
@@ -713,205 +361,159 @@ fun HostPhoneScreen(
                     onClick = { showTvPreview = false },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(12.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x99000000))
+                        .padding(Space.md)
+                        .background(Color(0x99000000), CircleShape)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Close TV Preview",
-                        tint = Color.White
-                    )
+                    Icon(Icons.Default.Close, contentDescription = "Close TV preview", tint = Color.White)
                 }
             }
         }
     }
+
+    if (showEndConfirm) {
+        EndRoomDialog(
+            guestCount = roomState.guestCount,
+            onDismiss = { showEndConfirm = false },
+            onConfirm = {
+                showEndConfirm = false
+                onLeaveRoom()
+            }
+        )
+    }
 }
 
 @Composable
-private fun NowPlayingCard(
-    song: Song?,
-    isPlaying: Boolean,
-    videoError: String? = null,
-    playbackFailed: Boolean = false
+private fun HostConsoleBar(
+    roomState: RoomState,
+    hostAddress: String,
+    onToggleQr: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onEndRoom: () -> Unit,
 ) {
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            1.dp,
-            if (song != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outline
-        ),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        if (song == null) {
+    Surface(color = MaterialTheme.colorScheme.surface) {
+        Column {
             Row(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = Space.lg, end = Space.sm, top = Space.md, bottom = Space.sm),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Spacer(modifier = Modifier.width(14.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Nothing Playing Yet",
-                        style = MaterialTheme.typography.titleMedium,
+                        text = "Hosting",
+                        style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Add a song to start the karaoke stage",
+                        text = hostAddress,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                IconButton(onClick = onToggleQr) {
+                    Icon(
+                        imageVector = Icons.Default.Tv,
+                        contentDescription = if (roomState.qrVisible) "Hide the join QR" else "Show the join QR",
+                        tint = if (roomState.qrVisible) StagePalette.Emerald
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = onOpenSettings, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Settings", style = MaterialTheme.typography.labelLarge)
+                }
+                IconButton(onClick = onEndRoom) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                        contentDescription = "End the room",
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                }
             }
-        } else {
+            Hairline()
+        }
+    }
+}
+
+@Composable
+private fun TransportBar(
+    roomState: RoomState,
+    onPlayPause: () -> Unit,
+    onSkip: () -> Unit,
+    onVolumeChanged: (Float) -> Unit,
+) {
+    val hasSomething = roomState.currentSong != null || roomState.queue.isNotEmpty()
+    Surface(color = MaterialTheme.colorScheme.surface) {
+        Column(modifier = Modifier.navigationBarsPadding()) {
+            Hairline()
             Row(
-                modifier = Modifier.padding(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Space.lg, vertical = Space.sm),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                SongThumbnail(
-                    url = song.thumbnailUrl,
-                    contentDescription = song.title,
-                    modifier = Modifier.size(width = 88.dp, height = 64.dp)
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = "Room volume",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
                 )
-                Spacer(modifier = Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (isPlaying) "NOW PLAYING" else "PAUSED",
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                        color = if (isPlaying) MaterialTheme.colorScheme.primary else StagePalette.Gold
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = song.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (videoError != null) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = if (playbackFailed)
-                            "No playable version of this song — skip to the next one."
-                        else
-                            "Playback problem: $videoError — trying a fallback…",
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.error,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    val meta = buildString {
-                        append(song.channel)
-                        if (!song.addedBy.isNullOrBlank()) {
-                            append(" • Added by ${song.addedBy}")
-                        }
-                    }
-                    Text(
-                        text = meta,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Slider(
+                    value = roomState.volume,
+                    onValueChange = onVolumeChanged,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = Space.sm)
+                        .semantics { contentDescription = "Volume ${(roomState.volume * 100).roundToInt()} percent" }
+                )
+                Text(
+                    text = "${(roomState.volume * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.width(40.dp)
+                )
             }
-        }
-    }
-}
-
-@Composable
-private fun QueueItemRow(
-    item: QueueItem,
-    onRemove: () -> Unit,
-    onMoveUp: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(start = Space.lg, end = Space.lg, bottom = Space.md),
+                horizontalArrangement = Arrangement.spacedBy(Space.md)
             ) {
-                Text(
-                    text = "${item.position + 1}",
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = item.song.title,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (!item.song.addedBy.isNullOrBlank()) {
+                Button(
+                    onClick = onPlayPause,
+                    enabled = hasSomething,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1.4f)
+                        .height(56.dp)
+                ) {
+                    Icon(
+                        imageVector = if (roomState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(Modifier.width(Space.sm))
                     Text(
-                        text = "Added by ${item.song.addedBy}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                        text = if (roomState.isPlaying) "Pause" else "Play",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
                     )
                 }
-            }
-            IconButton(onClick = onMoveUp, enabled = item.position > 0) {
-                Icon(
-                    imageVector = Icons.Default.ArrowUpward,
-                    contentDescription = "Move up"
-                )
-            }
-            IconButton(onClick = onRemove) {
-                Icon(
-                    imageVector = Icons.Default.Delete,
-                    contentDescription = "Remove",
-                    tint = MaterialTheme.colorScheme.error
-                )
+                OutlinedButton(
+                    onClick = onSkip,
+                    enabled = hasSomething,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(56.dp)
+                ) {
+                    Icon(Icons.Default.SkipNext, contentDescription = null, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(Space.xs))
+                    Text("Skip", style = MaterialTheme.typography.titleSmall)
+                }
             }
         }
     }
-}
-
-@Composable
-fun HostPhoneScreenPreview() {
-    HostPhoneScreen(
-        roomState = RoomState(
-            roomId = "DEMO",
-            hostIp = "192.168.1.50",
-            guests = listOf(Guest(id = "g1", name = "Alice", isMicOn = true)),
-            queue = listOf(
-                QueueItem(Song("j5-yKhDd64s", "Bohemian Rhapsody (Karaoke)", "QueenOfficial", "", "Bob"), 0),
-                QueueItem(Song("kffacxfA7G4", "Shape of You (Karaoke)", "Sing King", "", "Alice"), 1)
-            ),
-            currentSong = Song("dQw4w9WgXcQ", "Never Gonna Give You Up (Karaoke)", "RickAstleyVEVO", "", "Alice"),
-            isPlaying = true
-        )
-    )
 }

@@ -90,14 +90,21 @@ class RoomManager(
     fun leaveGuest(guestId: String): RoomState = synchronized(lock) {
         clientToGuestId.entries.removeIf { it.value == guestId }
         updateState {
-            copy(guests = guests.filterNot { it.id == guestId })
+            copy(
+                guests = guests.filterNot { it.id == guestId },
+                // A guest who leaves must not leave a dangling master badge behind.
+                masterGuestId = masterGuestId?.takeIf { it != guestId }
+            )
         }
     }
 
     fun disconnectClient(clientId: String): RoomState? = synchronized(lock) {
         val guestId = clientToGuestId.remove(clientId) ?: return null
         updateState {
-            copy(guests = guests.filterNot { it.id == guestId })
+            copy(
+                guests = guests.filterNot { it.id == guestId },
+                masterGuestId = masterGuestId?.takeIf { it != guestId }
+            )
         }
     }
 
@@ -263,6 +270,20 @@ class RoomManager(
         }
     }
 
+    /**
+     * Hands master control to [guestId] (null to clear).
+     *
+     * Master control is a *guest-side* convenience only: it lets the person holding the
+     * PIN press play/skip from their own phone instead of reaching for the host. The host
+     * keeps its own controls unconditionally, and every authority check on the wire still
+     * goes through [com.openkaraoke.network.HostServer.isMaster] — this field exists so
+     * the UI can show who has it.
+     */
+    fun setMasterGuest(guestId: String?): RoomState = synchronized(lock) {
+        val resolved = guestId?.takeIf { id -> guests.any { it.id == id } }
+        updateState { copy(masterGuestId = resolved) }
+    }
+
     fun toggleQrVisible(): RoomState = synchronized(lock) {
         updateState { copy(qrVisible = !qrVisible) }
     }
@@ -276,7 +297,8 @@ class RoomManager(
             hostIp = current.hostIp,
             hostPort = current.hostPort,
             hasYouTubeApiKey = current.hasYouTubeApiKey,
-            roomToken = current.roomToken
+            roomToken = current.roomToken,
+            masterGuestId = null
         )
         _state.value = fresh
         fresh

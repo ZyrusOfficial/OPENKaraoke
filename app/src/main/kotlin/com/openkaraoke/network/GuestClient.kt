@@ -45,6 +45,8 @@ class GuestClient(
     override val coroutineContext: CoroutineContext
         get() = job + Dispatchers.IO
 
+    private val reconnectPolicy = ReconnectPolicy()
+
     private var socket: Socket? = null
     private var transport: EdgeTransport? = null
     private var connectJob: Job? = null
@@ -55,6 +57,14 @@ class GuestClient(
 
     @Volatile
     private var shouldReconnect = true
+
+    /** Last measured round trip to the host, 0 until the first pong. */
+    @Volatile
+    var lastRttMs: Long = 0
+        private set
+
+    private var pingJob: Job? = null
+    private var pingSeq: Long = 0
 
     fun connect() {
         if (isConnected) return
@@ -80,8 +90,9 @@ class GuestClient(
                 }
                 break
             }
+            val waitMs = reconnectPolicy.delayMs(attempt)
             withContext(Dispatchers.Main) { onReconnecting(attempt) }
-            kotlinx.coroutines.delay(backoffMs(attempt))
+            kotlinx.coroutines.delay(waitMs)
         }
     }
 
@@ -92,6 +103,8 @@ class GuestClient(
                 tcpNoDelay = true
                 keepAlive = true
                 connect(InetSocketAddress(hostAddress, port), CONNECT_TIMEOUT_MS)
+                // The host pings every 5 s, so silence for 30 s means the link is dead.
+                soTimeout = READ_TIMEOUT_MS
             }
             socket = s
             val t = EdgeTransport(
@@ -106,9 +119,11 @@ class GuestClient(
                     guestName = guestName,
                     guestId = guestId,
                     roomToken = roomToken,
-                    sampleRate = sampleRate
+                    sampleRate = sampleRate,
+                    protocolVersion = NetworkProtocol.PROTOCOL_VERSION
                 )
             )
+            startPinging()
             withContext(Dispatchers.Main) { onConnected() }
             null
         } catch (e: IOException) {
@@ -124,16 +139,25 @@ class GuestClient(
         try {
             while (isActive && t.isOpen) {
                 when (val packet = NetworkProtocol.readPacket(input) ?: break) {
-                    is NetworkProtocol.IncomingPacket.KeepAlive -> Unit
+                    is NetworkProtocol.IncomingPacket.KeepAlive -> t.markInbound()
                     is NetworkProtocol.IncomingPacket.Audio -> Unit // guests never receive audio
                     is NetworkProtocol.IncomingPacket.Control -> {
+                        t.markInbound()
                         val message = runCatching {
                             NetworkProtocol.decodeHostPayload(packet.payload)
                         }.getOrNull() ?: continue
+                        if (message is HostToClient.Pong) {
+                            val rtt = System.currentTimeMillis() - message.sentAtMs
+                            if (rtt in 0..60_000) lastRttMs = rtt
+                            continue
+                        }
                         withContext(Dispatchers.Main) { onServerMessage(message) }
                     }
                 }
             }
+        } catch (_: java.net.SocketTimeoutException) {
+            // Say nothing on the wire and the host has probably gone: the reconnect loop
+            // below decides whether to try again.
         } catch (_: IOException) {
             // Treated as a drop.
         }
@@ -142,6 +166,24 @@ class GuestClient(
 
     private fun handleClosed() {
         isConnected = false
+    }
+
+    /**
+     * Sends a ping every [PING_INTERVAL_MS] on top of the transport keep-alive.
+     *
+     * The keep-alive keeps the NAT mapping warm; the ping is what gives the guest UI a
+     * number ("link 12 ms") and lets the host notice a dead socket in bounded time. The
+     * first one goes out immediately so the badge has a value within a second of joining.
+     */
+    private fun startPinging() {
+        pingJob?.cancel()
+        pingJob = launch {
+            while (isActive && shouldReconnect) {
+                val seq = ++pingSeq
+                send(ClientToHost.Ping(seq = seq, sentAtMs = System.currentTimeMillis()))
+                kotlinx.coroutines.delay(PING_INTERVAL_MS)
+            }
+        }
     }
 
     fun send(message: ClientToHost) {
@@ -158,6 +200,7 @@ class GuestClient(
     /** Clean goodbye; stops the reconnect loop. */
     fun disconnect() {
         shouldReconnect = false
+        pingJob?.cancel()
         send(ClientToHost.Leave(guestId))
         closeQuietly()
         connectJob?.cancel()
@@ -166,20 +209,18 @@ class GuestClient(
     }
 
     private fun closeQuietly() {
+        pingJob?.cancel()
+        pingJob = null
         transport?.close("Client closed")
         transport = null
         runCatching { socket?.close() }
         socket = null
     }
 
-    private fun backoffMs(attempt: Int): Long {
-        // 500 ms, 1 s, 2 s, 4 s … capped at 8 s: fast enough to feel instant when someone
-        // walks back into range, slow enough not to spam a host that is rebooting.
-        return (500L shl (attempt - 1).coerceIn(0, 4)).coerceAtMost(8_000L)
-    }
-
     companion object {
         private const val CONNECT_TIMEOUT_MS = 5_000
         private const val MAX_RECONNECT_ATTEMPTS = 12
+        private const val PING_INTERVAL_MS = 4_000L
+        private const val READ_TIMEOUT_MS = 30_000
     }
 }

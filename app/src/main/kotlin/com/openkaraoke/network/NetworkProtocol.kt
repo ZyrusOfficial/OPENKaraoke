@@ -28,6 +28,19 @@ import java.io.IOException
  */
 object NetworkProtocol {
 
+    /**
+     * Bumped whenever a message changes meaning.
+     *
+     * Guests send this in `Join`. A host on a newer build refuses an older guest with a
+     * readable reason instead of accepting it and then failing every message it does not
+     * understand — the "it connected but nothing works" state that is impossible to
+     * debug at a party.
+     */
+    const val PROTOCOL_VERSION = 2
+
+    /** Oldest guest protocol the host still understands. */
+    const val MIN_SUPPORTED_VERSION = 1
+
     const val MAX_FRAME_BYTES = 1_000_000
 
     /** One frame of 1024 samples at 16 bit is 2048 bytes; allow room for 8x that. */

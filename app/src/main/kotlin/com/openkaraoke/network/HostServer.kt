@@ -46,6 +46,7 @@ import kotlin.coroutines.CoroutineContext
  */
 class HostServer(
     private val context: Context,
+    /** Preferred port; when busy the server walks the range up to [PORT_SCAN_END]. */
     private val port: Int = DEFAULT_PORT,
     /** The room token printed in the QR; empty disables routing checks. */
     var roomToken: String = "",
@@ -70,28 +71,95 @@ class HostServer(
     private var acceptJob: kotlinx.coroutines.Job? = null
     private var heartbeatJob: kotlinx.coroutines.Job? = null
 
+    /**
+     * The port actually bound. A second OpenKaraoke on the same Wi-Fi (two phones both
+     * hosting, or the host restarted before the old socket timed out) used to fail the
+     * bind and leave the app *looking* like it was hosting while nothing was listening —
+     * the QR advertised 8080 and every guest timed out. Now the bind walks the range and
+     * the QR, the discovery beacon and the room state all use this value.
+     */
+    @Volatile
+    var boundPort: Int = port
+        private set
+
+    /** Last bind failure, surfaced in the host console instead of a silent no-op. */
+    @Volatile
+    var lastBindError: String? = null
+        private set
+
+    /** Last round-trip probe per guest, milliseconds. Shown in diagnostics. */
+    private val lastRttMs = ConcurrentHashMap<String, Long>()
+
+    /**
+     * The socket currently allowed to use host transport controls, or null. Set by the
+     * Activity when a guest proves the PIN; cleared on disconnect, room reset and when the
+     * host revokes it.
+     */
+    @Volatile
+    var masterClientId: String? = null
+        private set
+
+    fun setMaster(clientId: String?) {
+        masterClientId = clientId
+    }
+
+    fun clearMaster() {
+        masterClientId = null
+    }
+
+    /** True when [clientId] is the guest holding master control. */
+    fun isMaster(clientId: String): Boolean = masterClientId != null && masterClientId == clientId
+
+    fun rttMs(clientId: String): Long? = lastRttMs[clientId]
+
     private class Client(val id: String, val transport: EdgeTransport)
+
+    /** Binds the first free port in [PORT_SCAN_START]..[PORT_SCAN_END]. */
+    private fun bindServerSocket(): ServerSocket? {
+        lastBindError = null
+        val candidates = listOf(port) + (PORT_SCAN_START..PORT_SCAN_END).filter { it != port }
+        var firstError: String? = null
+        for (candidatePort in candidates) {
+            try {
+                val ss = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(InetAddress.getByName("0.0.0.0"), candidatePort), BACKLOG)
+                }
+                boundPort = candidatePort
+                return ss
+            } catch (e: IOException) {
+                if (firstError == null) firstError = e.message ?: "Port $candidatePort is busy"
+            }
+        }
+        lastBindError = firstError ?: "No free port in $PORT_SCAN_START–$PORT_SCAN_END"
+        return null
+    }
 
     fun start() {
         if (isRunning) return
         if (!job.isActive) job = SupervisorJob()
+        // Bind *here*, synchronously, before returning: the Activity reads [boundPort]
+        // and [lastBindError] on the very next line to build the QR code and the room
+        // state. Binding inside the coroutine would race that read and advertise the
+        // default port even when the bind was moved to another one.
+        val ss = bindServerSocket()
+        if (ss == null) {
+            // Loud, not silent: the Activity reads lastBindError and shows it.
+            isRunning = false
+            return
+        }
+        serverSocket = ss
         isRunning = true
         acceptJob = launch {
             try {
-                ServerSocket().apply {
-                    reuseAddress = true
-                    bind(InetSocketAddress(InetAddress.getByName("0.0.0.0"), port), BACKLOG)
-                }.let { ss ->
-                    serverSocket = ss
-                    while (isActive && isRunning && !ss.isClosed) {
-                        val socket = try {
-                            ss.accept()
-                        } catch (_: IOException) {
-                            break
-                        }
-                        configure(socket)
-                        attach(socket)
+                while (isActive && isRunning && !ss.isClosed) {
+                    val socket = try {
+                        ss.accept()
+                    } catch (_: IOException) {
+                        break
                     }
+                    configure(socket)
+                    attach(socket)
                 }
             } catch (_: IOException) {
                 isRunning = false
@@ -102,7 +170,17 @@ class HostServer(
         heartbeatJob = launch {
             while (isActive && isRunning) {
                 delay(HEARTBEAT_MS)
-                clients.values.forEach { it.transport.keepAlive() }
+                val now = System.currentTimeMillis()
+                clients.values.forEach { client ->
+                    client.transport.keepAlive()
+                    // A guest that has not been heard from in three heartbeat windows is
+                    // gone — a phone whose Wi-Fi died without a FIN leaves the socket
+                    // half-open, and the old code kept its singer in the room forever.
+                    val last = client.transport.lastInboundMs
+                    if (last > 0 && now - last > STALE_AFTER_MS) {
+                        client.transport.close("No response from guest")
+                    }
+                }
             }
         }
     }
@@ -112,6 +190,10 @@ class HostServer(
             socket.tcpNoDelay = true
             // Detect a phone that vanished without a FIN.
             socket.keepAlive = true
+            // Both ends send a heartbeat every 5 s, so 20 s of silence means the link is
+            // dead even if the OS has not noticed yet. Without this a read blocks
+            // forever and the guest's slot is never freed.
+            socket.soTimeout = READ_TIMEOUT_MS
         }
     }
 
@@ -121,14 +203,8 @@ class HostServer(
         val transport = EdgeTransport(
             socket = socket,
             scope = this,
-            onClosed = { reason ->
-                if (clients.remove(clientId) != null) {
-                    sessions.unbind(clientId)
-                    onClientDisconnected(clientId)
-                    if (reason != null) {
-                        // Logged by the caller; the id is enough to correlate.
-                    }
-                }
+            onClosed = { _ ->
+                onSocketGone(clientId)
             }
         )
         // EdgeTransport may close immediately inside its writer; register defensively.
@@ -144,6 +220,7 @@ class HostServer(
         try {
             while (isActive && transport.isOpen) {
                 val packet = NetworkProtocol.readPacket(input) ?: break
+                transport.markInbound()
                 when (packet) {
                     is NetworkProtocol.IncomingPacket.KeepAlive -> Unit
                     is NetworkProtocol.IncomingPacket.Audio -> {
@@ -155,10 +232,25 @@ class HostServer(
                         val message = runCatching {
                             NetworkProtocol.decodeClientPayload(packet.payload)
                         }.getOrNull() ?: continue
+                        // Latency probes are answered here, not in the Activity: they
+                        // are transport housekeeping and must not queue behind UI work.
+                        if (message is ClientToHost.Ping) {
+                            sendToClient(
+                                clientId,
+                                HostToClient.Pong(
+                                    seq = message.seq,
+                                    sentAtMs = message.sentAtMs,
+                                    hostReceivedAtMs = System.currentTimeMillis()
+                                )
+                            )
+                            continue
+                        }
                         onClientMessage(clientId, message)
                     }
                 }
             }
+        } catch (_: java.net.SocketTimeoutException) {
+            // The heartbeat loop owns staleness; a timeout on its own is not a drop.
         } catch (_: IOException) {
             // Dropped: the transport's close callback does the bookkeeping.
         } finally {
@@ -180,13 +272,32 @@ class HostServer(
 
     /** Closes one socket (used when a guest is kicked or superseded). */
     fun disconnect(clientId: String) {
+        if (masterClientId == clientId) masterClientId = null
+        lastRttMs.remove(clientId)
         clients.remove(clientId)?.transport?.close("Removed")
         sessions.unbind(clientId)
         onClientDisconnected(clientId)
     }
 
+    /** Called by the transport callback path when a socket dies on its own. */
+    private fun onSocketGone(clientId: String) {
+        if (clients.remove(clientId) != null) {
+            if (masterClientId == clientId) masterClientId = null
+            lastRttMs.remove(clientId)
+            sessions.unbind(clientId)
+            onClientDisconnected(clientId)
+        }
+    }
+
+    /** Records the RTT measured by the Activity's probe, for diagnostics. */
+    fun recordRtt(clientId: String, rttMs: Long) {
+        lastRttMs[clientId] = rttMs
+    }
+
     fun stop() {
         isRunning = false
+        masterClientId = null
+        lastRttMs.clear()
         heartbeatJob?.cancel()
         acceptJob?.cancel()
         clients.values.forEach { it.transport.close("Host ended the room") }
@@ -199,8 +310,19 @@ class HostServer(
 
     companion object {
         const val DEFAULT_PORT = 8080
+
+        /** Ports tried in order when [DEFAULT_PORT] is taken. */
+        const val PORT_SCAN_START = 8080
+        const val PORT_SCAN_END = 8090
+
         private const val BACKLOG = 16
         private const val HEARTBEAT_MS = 5_000L
+
+        /** Three missed heartbeats. */
+        private const val STALE_AFTER_MS = 16_000L
+
+        /** A socket that says nothing at all for this long is closed by the read loop. */
+        private const val READ_TIMEOUT_MS = 60_000
 
         /**
          * The LAN address guests should use.

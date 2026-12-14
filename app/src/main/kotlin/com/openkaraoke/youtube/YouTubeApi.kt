@@ -3,6 +3,7 @@ package com.openkaraoke.youtube
 import com.openkaraoke.model.Song
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -10,15 +11,20 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
- * YouTube Data API v3 client.
+ * YouTube Data API v3 client, backed by a pool of keys.
  *
- * Requires an API key from the Google Cloud Console with the
- * YouTube Data API v3 enabled. The key is passed in at construction time.
+ * The free quota is 10 000 units per key per day and a search costs 100 — so a single
+ * key buys 100 searches, which a party exhausts. [ApiKeyPool] holds every key the host
+ * has added; each request walks the healthy ones, parks a key that reports quota
+ * exhaustion or an invalid key, and moves on. A request only fails when every key in
+ * the pool has failed for the same call.
  *
- * Only search is used — no stream extraction. Playback uses the official
- * YouTube IFrame Player API (WebView) on the host.
+ * Only search is used — no stream extraction. Playback uses the official YouTube IFrame
+ * Player API (WebView) on the host.
  */
-class YouTubeApi(private val apiKey: String) {
+class YouTubeApi(private val pool: ApiKeyPool = ApiKeyPool()) {
+
+    constructor(apiKey: String) : this(ApiKeyPool(listOf(apiKey)))
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -27,7 +33,13 @@ class YouTubeApi(private val apiKey: String) {
 
     private val baseUrl = "https://www.googleapis.com/youtube/v3"
 
-    fun hasKey(): Boolean = apiKey.isNotBlank()
+    fun hasKey(): Boolean = !pool.isEmpty()
+
+    /** Snapshot of the pool for the settings screen. */
+    fun keyStatuses(nowMs: Long = System.currentTimeMillis()): List<ApiKeyPool.KeyStatus> =
+        pool.statuses(nowMs)
+
+    fun keyCount(): Int = pool.size
 
     suspend fun search(
         query: String,
@@ -54,39 +66,79 @@ class YouTubeApi(private val apiKey: String) {
         }
 
         val karaokeQuery = if (trimmed.contains("karaoke", ignoreCase = true)) trimmed else "$trimmed karaoke"
-        val url = "$baseUrl/search".toHttpUrl().newBuilder()
-            .addQueryParameter("part", "snippet")
-            .addQueryParameter("type", "video")
-            .addQueryParameter("videoEmbeddable", "true")
-            .addQueryParameter("q", karaokeQuery)
-            .addQueryParameter("maxResults", maxResults.toString())
-            .addQueryParameter("key", apiKey.trim())
-            .build()
 
-        val request = Request.Builder().url(url).build()
-
-        return withContext(Dispatchers.IO) {
-            val response = client.newCall(request).execute()
-            try {
-                val body = response.body?.string() ?: "{}"
-                if (!response.isSuccessful) {
-                    val apiMsg = runCatching {
-                        JSONObject(body).optJSONObject("error")?.optString("message")
-                    }.getOrNull()
-                    throw RuntimeException(apiMsg ?: "YouTube API error: ${response.code}")
-                }
-                // Re-rank with the query as well: relevance is the strongest signal we
-                // have, and the parser alone does not know what was asked for.
-                SearchRanker.rank(
-                    parseSearchResponse(body, preferredChannels),
-                    preferredChannels,
-                    query = trimmed
-                )
-            } finally {
-                response.close()
-            }
+        val body = executeWithKeyRotation { key ->
+            "$baseUrl/search".toHttpUrl().newBuilder()
+                .addQueryParameter("part", "snippet")
+                .addQueryParameter("type", "video")
+                .addQueryParameter("videoEmbeddable", "true")
+                .addQueryParameter("q", karaokeQuery)
+                .addQueryParameter("maxResults", maxResults.toString())
+                .addQueryParameter("key", key)
+                .build()
         }
+
+        // Re-rank with the query as well: relevance is the strongest signal we have,
+        // and the parser alone does not know what was asked for.
+        return SearchRanker.rank(
+            parseSearchResponse(body, preferredChannels),
+            preferredChannels,
+            query = trimmed
+        )
     }
+
+    /**
+     * Runs [buildUrl] once per key in the pool, in [ApiKeyPool.ordered] order, until a
+     * response comes back successful.
+     *
+     * Keys that report quota exhaustion or invalidity are parked in the pool so the
+     * *next* search does not pay for the same failure again. Transient errors are
+     * simply moved past; if every key fails, the last error is thrown, because a
+     * silent empty list would look like "no karaoke for that song" in the UI and that
+     * is a much worse lie than an error message.
+     */
+    private suspend fun executeWithKeyRotation(buildUrl: (String) -> HttpUrl): String =
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val keys = pool.ordered(now)
+            if (keys.isEmpty()) {
+                throw IllegalStateException(
+                    "Every YouTube key is out of quota or invalid. Add another key in Settings."
+                )
+            }
+            var lastError: Throwable? = null
+            for (key in keys) {
+                val request = Request.Builder().url(buildUrl(key)).build()
+                try {
+                    client.newCall(request).execute().use { response ->
+                        val body = response.body?.string() ?: "{}"
+                        if (response.isSuccessful) {
+                            pool.markHealthy(key)
+                            return@withContext body
+                        }
+                        val apiMsg = runCatching {
+                            JSONObject(body).optJSONObject("error")?.optString("message")
+                        }.getOrNull()
+                        val message = apiMsg ?: "YouTube API error: ${response.code}"
+                        val failedAt = System.currentTimeMillis()
+                        when {
+                            ApiKeyPool.isQuotaError(message) -> pool.markFailed(
+                                key, ApiKeyPool.State.EXHAUSTED, failedAt, ApiKeyPool.QUOTA_PAUSE_MS
+                            )
+                            ApiKeyPool.isInvalidKeyError(message) -> pool.markFailed(
+                                key, ApiKeyPool.State.INVALID, failedAt, ApiKeyPool.INVALID_PAUSE_MS
+                            )
+                            else -> pool.markUsed(key, failedAt)
+                        }
+                        lastError = RuntimeException(message)
+                    }
+                } catch (t: Throwable) {
+                    // Network-level failure: try the next key, keep this one in rotation.
+                    lastError = t
+                }
+            }
+            throw lastError ?: IllegalStateException("YouTube search failed for an unknown reason.")
+        }
 
     internal fun parseSearchResponse(jsonBody: String, preferredChannels: Set<String>): List<YouTubeVideo> {
         val root = JSONObject(jsonBody)
@@ -172,10 +224,11 @@ class YouTubeApi(private val apiKey: String) {
      */
     suspend fun isEmbeddable(videoId: String): Boolean? {
         if (!hasKey() || videoId.isBlank()) return null
+        val key = pool.ordered(System.currentTimeMillis()).firstOrNull() ?: return null
         val url = "$baseUrl/videos".toHttpUrl().newBuilder()
             .addQueryParameter("part", "status")
             .addQueryParameter("id", videoId)
-            .addQueryParameter("key", apiKey.trim())
+            .addQueryParameter("key", key)
             .build()
         return withContext(Dispatchers.IO) {
             runCatching {

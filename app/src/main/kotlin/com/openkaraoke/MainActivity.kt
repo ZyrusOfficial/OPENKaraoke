@@ -27,6 +27,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.window.Dialog
@@ -54,9 +64,19 @@ import com.openkaraoke.model.ClientToHost
 import com.openkaraoke.model.HostToClient
 import com.openkaraoke.model.RoomState
 import com.openkaraoke.model.Song
+import com.openkaraoke.network.DiscoveryPacket
 import com.openkaraoke.network.GuestClient
 import com.openkaraoke.network.HostAddress
 import com.openkaraoke.network.HostServer
+import com.openkaraoke.network.LinkDiagnostics
+import com.openkaraoke.network.RoomDiscovery
+import com.openkaraoke.security.MasterControl
+import com.openkaraoke.security.PinStore
+import com.openkaraoke.security.PinVault
+import com.openkaraoke.ui.security.MasterControlScreen
+import com.openkaraoke.ui.security.PinOnboardingScreen
+import com.openkaraoke.ui.theme.ProvideWindowSize
+import com.openkaraoke.ui.theme.StagePalette
 import com.openkaraoke.ui.guest.GuestPhoneScreen
 import com.openkaraoke.ui.host.HostPhoneScreen
 import com.openkaraoke.ui.lobby.LobbyScreen
@@ -67,7 +87,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.URI
 import java.util.UUID
 
 private enum class AppMode {
@@ -95,6 +114,7 @@ class MainActivity : ComponentActivity() {
     // Shared UI state
     private var localIpAddress by mutableStateOf<String?>(null)
     private var savedApiKey by mutableStateOf("")
+    private var savedApiKeys by mutableStateOf<List<String>>(emptyList())
     private var guestId: String = UUID.randomUUID().toString()
     private var guestName by mutableStateOf("Guest")
 
@@ -143,6 +163,33 @@ class MainActivity : ComponentActivity() {
 
     /** Random per-session token carried in the join QR, used to route guests. */
     private var roomToken: String = ""
+
+    // --- networking reliability -------------------------------------------------
+    /** The port the server actually bound (may differ from 8080 when it was taken). */
+    private var boundHostPort: Int = HostServer.DEFAULT_PORT
+    /** UDP beacon: announces the room while hosting, listens for one while joining. */
+    private val discovery = RoomDiscovery()
+    /** Rooms heard on the LAN, for the "connect automatically" list. */
+    private var nearbyRooms by mutableStateOf<List<DiscoveryPacket.Announcement>>(emptyList())
+    /** Plain-language reason the last join attempt failed. */
+    private var linkProblem by mutableStateOf<LinkDiagnostics.Verdict?>(null)
+    /** Round-trip time to the host, 0 until measured. */
+    private var guestRttMs by mutableStateOf(0L)
+
+    // --- PIN + master control ---------------------------------------------------
+    private lateinit var pinStore: PinStore
+    private val masterControl = MasterControl()
+    /** True when the first-launch PIN screen has to run. */
+    private var needsPinOnboarding by mutableStateOf(false)
+    /** True while the host is editing the PIN in settings. */
+    private var showPinEditor by mutableStateOf(false)
+    /** Message shown to a guest after a master-control attempt. */
+    private var masterMessage by mutableStateOf<String?>(null)
+    private var masterDeniedRetryMs by mutableStateOf(0L)
+    /** True when this guest currently holds master control. */
+    private var hasMasterControl by mutableStateOf(false)
+    /** Guest-side sheet asking for the host PIN. */
+    private var showMasterSheet by mutableStateOf(false)
 
     /** Name of the guest who asked the host to move on, cleared when it is actioned. */
     private var pendingNextRequester by mutableStateOf<String?>(null)
@@ -207,7 +254,10 @@ class MainActivity : ComponentActivity() {
 
         // Composables declared in onCreate closures capture these values.
         val activity = this
-        savedApiKey = AppContainer.getSavedApiKey(this)
+        pinStore = PinStore(this)
+        needsPinOnboarding = pinStore.needsOnboarding()
+        savedApiKeys = AppContainer.getSavedApiKeys(this)
+        savedApiKey = savedApiKeys.firstOrNull().orEmpty()
         forceMirroredStage = AppContainer.isForceMirroredStage(this)
         squashForMirror = AppContainer.isSquashForMirror(this)
         guestName = AppContainer.getSavedGuestName(this)
@@ -216,7 +266,13 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             OpenKaraokeTheme {
+              ProvideWindowSize { _ ->
                 val hostRoomState by AppContainer.getRoomManager().state.collectAsState()
+
+                // Rooms announced on this Wi-Fi. Collected here rather than inside the
+                // lobby so the list survives a recomposition of the whole screen.
+                val heardRooms by discovery.rooms.collectAsState()
+                LaunchedEffect(heardRooms) { nearbyRooms = heardRooms }
 
                 val hostConsole: @Composable () -> Unit = {
                     HostPhoneScreen(
@@ -316,7 +372,10 @@ class MainActivity : ComponentActivity() {
                             showHostControlsSheet = false
                             stopHostMode()
                         },
-                        onShowStage = { showHostControlsSheet = false }
+                        onShowStage = { showHostControlsSheet = false },
+                        hasPin = pinStore.hasPin(),
+                        onOpenPinSettings = { showPinEditor = true },
+                        onRevokeMaster = { revokeMasterControl() }
                     )
                 }
 
@@ -358,11 +417,87 @@ class MainActivity : ComponentActivity() {
                 }
 
 
+                // Scan for rooms only while the user is actually choosing one. While
+                // hosting we announce instead, and while singing we do neither.
+                LaunchedEffect(appMode, needsPinOnboarding) {
+                    if (appMode == AppMode.LOBBY && !needsPinOnboarding) {
+                        val ip = HostServer.getHostIpAddress(activity)
+                        if (ip != null) localIpAddress = ip
+                        discovery.startListening()
+                    } else {
+                        discovery.stopListening()
+                    }
+                }
+
+                // The round-trip time lives on the client's IO thread, so poll it instead
+                // of reading it during composition (that would show a frozen value).
+                // Keyed on appMode, so entering GUEST starts a poll and leaving cancels it.
+                LaunchedEffect(appMode) {
+                    if (appMode != AppMode.GUEST) return@LaunchedEffect
+                    while (true) {
+                        val rtt = guestClient?.lastRttMs ?: 0L
+                        if (rtt != guestRttMs) guestRttMs = rtt
+                        kotlinx.coroutines.delay(2_000)
+                    }
+                }
+
                 LaunchedEffect(tvOutputMode, showHostControlsSheet) {
                     if (appMode == AppMode.HOST) {
                         applyOrientationForTvOutput()
                         syncPresentationVisibility()
                     }
+                }
+
+                // Guest-side master control: a full-screen sheet, because it is a
+                // deliberate, one-off action, not part of browsing songs.
+                if (appMode == AppMode.GUEST && showMasterSheet) {
+                    Dialog(
+                        onDismissRequest = { showMasterSheet = false },
+                        properties = DialogProperties(usePlatformDefaultWidth = false)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                        ) {
+                            MasterControlScreen(
+                                hostName = guestRoomState.hostName,
+                                message = masterMessage,
+                                retryAfterMs = masterDeniedRetryMs,
+                                hasControl = hasMasterControl,
+                                onRequestMaster = { pin ->
+                                    masterMessage = null
+                                    guestClient?.send(ClientToHost.RequestMaster(pin))
+                                },
+                                onReleaseMaster = {
+                                    guestClient?.send(ClientToHost.ReleaseMaster())
+                                    hasMasterControl = false
+                                    masterMessage = null
+                                    showMasterSheet = false
+                                },
+                                onDismiss = { showMasterSheet = false }
+                            )
+                        }
+                    }
+                }
+
+                // Host-side PIN editor (change / remove), reachable from room settings.
+                if (showPinEditor) {
+                    PinEditorDialog(
+                        hasPin = pinStore.hasPin(),
+                        onDismiss = { showPinEditor = false },
+                        onSave = { pin ->
+                            pinStore.setPin(pin)
+                            showPinEditor = false
+                            // A new code invalidates the old master and its throttle state.
+                            revokeMasterControl()
+                        },
+                        onRemove = {
+                            pinStore.clearPin()
+                            showPinEditor = false
+                            revokeMasterControl()
+                        }
+                    )
                 }
 
                 // Open the host console inside its own dialog window. That window
@@ -386,17 +521,33 @@ class MainActivity : ComponentActivity() {
 
                 when (appMode) {
                     AppMode.LOBBY -> {
-                        LobbyScreen(
+                        if (needsPinOnboarding) {
+                            // First launch: one screen, one question. Everything else waits.
+                            PinOnboardingScreen(
+                                onPinCreated = { pin ->
+                                    pinStore.setPin(pin)
+                                    needsPinOnboarding = false
+                                },
+                                onSkip = {
+                                    pinStore.skipSetup()
+                                    needsPinOnboarding = false
+                                }
+                            )
+                        } else LobbyScreen(
                             localIpAddress = localIpAddress,
                             initialGuestName = guestName,
                             initialHostAddress = lastHost,
-                            hasApiKey = savedApiKey.isNotBlank(),
-                            savedApiKey = savedApiKey,
+                            apiKeys = savedApiKeys,
                             isConnecting = isConnectingGuest,
                             connectionError = connectionError,
-                            onSaveApiKey = { key ->
-                                AppContainer.saveApiKey(this, key)
-                                savedApiKey = AppContainer.getSavedApiKey(this)
+                            linkProblem = linkProblem,
+                            nearbyRooms = nearbyRooms,
+                            hasPin = pinStore.hasPin(),
+                            discoveryListening = discovery.isListening,
+                            onSaveApiKeys = { keys ->
+                                AppContainer.saveApiKeys(this, keys)
+                                savedApiKeys = AppContainer.getSavedApiKeys(this)
+                                savedApiKey = savedApiKeys.firstOrNull().orEmpty()
                             },
                             onStartHost = { name ->
                                 AppContainer.saveGuestName(this, name)
@@ -414,7 +565,8 @@ class MainActivity : ComponentActivity() {
                                 AppContainer.saveGuestName(this, name)
                                 guestName = name
                                 connectAsGuest(name, input)
-                            }
+                            },
+                            onJoinNearby = { room -> joinNearbyRoom(room) }
                         )
                     }
 
@@ -484,6 +636,10 @@ class MainActivity : ComponentActivity() {
                             guestMicMuted = guestRoomState.guestMicMuted,
                             isReconnecting = isReconnectingGuest,
                             reconnectAttempt = reconnectAttempt,
+                            linkRttMs = guestRttMs,
+                            hasMasterControl = hasMasterControl,
+                            masterMessage = masterMessage,
+                            onOpenMasterControl = { showMasterSheet = true },
                             onRequestNext = {
                                 guestClient?.send(ClientToHost.NextRequest(guestId))
                             },
@@ -495,17 +651,25 @@ class MainActivity : ComponentActivity() {
                             // The guest UI no longer offers transport controls; the host
                             // owns them (docs/AUDIT.md B6). Kept wired for the preview
                             // callbacks that still exist in the Compose signature.
-                            onPlayPause = {},
-                            onSkip = {
-                                guestClient?.send(ClientToHost.NextRequest(guestId))
+                            onPlayPause = {
+                                if (hasMasterControl) guestClient?.send(ClientToHost.PlayPause(guestId))
                             },
-                            onVolumeChanged = {},
+                            onSkip = {
+                                if (hasMasterControl) guestClient?.send(ClientToHost.Skip(guestId))
+                                else guestClient?.send(ClientToHost.NextRequest(guestId))
+                            },
+                            onVolumeChanged = { level ->
+                                if (hasMasterControl) {
+                                    guestClient?.send(ClientToHost.SetVolume(level, guestId))
+                                }
+                            },
                             onLeaveRoom = {
                                 disconnectGuest()
                             }
                         )
                     }
                 }
+              }
             }
         }
     }
@@ -550,14 +714,44 @@ class MainActivity : ComponentActivity() {
             },
             onClientConnected = { _ -> },
             onClientDisconnected = { clientId ->
+                // A dropped socket takes its permissions with it: a guest who walks out of
+                // range must type the PIN again before touching the room.
+                pinStore.forgetClient(clientId)
+                val lostMaster = masterControl.current()?.clientId == clientId
+                if (lostMaster) {
+                    masterControl.onClientGone(clientId)
+                }
                 val updated = roomManager.disconnectClient(clientId)
                 if (updated != null) {
                     broadcastState(updated)
+                }
+                if (lostMaster) {
+                    server.broadcast(HostToClient.MasterChanged(null, null))
                 }
             }
         )
         hostServer = server
         server.start()
+
+        // The bind may have walked past 8080 if something else held it. Everything that
+        // shows or advertises an address must use the port that actually listens.
+        boundHostPort = server.boundPort
+        if (server.lastBindError != null) {
+            videoError = "Could not open the room: ${server.lastBindError}"
+        }
+        roomManager.updateHostInfo(
+            hostIp = ip,
+            hostPort = boundHostPort,
+            hasYouTubeApiKey = AppContainer.getYouTubeApi(this).hasKey(),
+            roomToken = roomToken
+        )
+        discovery.startAnnouncing(
+            roomId = roomManager.state.value.roomId,
+            hostName = roomManager.state.value.hostName,
+            port = boundHostPort,
+            tokenFingerprint = roomTokenFingerprint(),
+            localIp = ip
+        )
 
         showHostControlsSheet = false
         videoError = null
@@ -570,6 +764,8 @@ class MainActivity : ComponentActivity() {
 
     private fun stopHostMode() {
         teardownExternalDisplays()
+        discovery.stopAnnouncing()
+        masterControl.revoke()
         hostServer?.stop()
         hostServer = null
         stopService(Intent(this, AudioPlaybackService::class.java))
@@ -641,6 +837,20 @@ class MainActivity : ComponentActivity() {
 
         when (message) {
             is ClientToHost.Join -> {
+                // Protocol gate first: an old guest must be told to update, not left in a
+                // half-working connection that fails every message it does not know.
+                if (message.protocolVersion < NetworkProtocol.MIN_SUPPORTED_VERSION) {
+                    server?.sendToClient(
+                        clientId,
+                        HostToClient.JoinRejected(
+                            reason = "This phone's OpenKaraoke is out of date. Update it, then join again.",
+                            hostRoomId = rm.state.value.roomId,
+                            needsUpdate = true
+                        )
+                    )
+                    server?.disconnect(clientId)
+                    return
+                }
                 // Room routing: a guest carrying another room's token must not land here.
                 if (roomToken.isNotEmpty() &&
                     message.roomToken.isNotEmpty() &&
@@ -707,9 +917,28 @@ class MainActivity : ComponentActivity() {
                 broadcastState(rm.moveSong(message.fromPosition, message.toPosition))
             }
 
-            // Host-authoritative transport. Guests are silently ignored.
-            is ClientToHost.PlayPause -> Unit
-            is ClientToHost.Skip -> Unit
+            /*
+             * Host-authoritative transport, with one exception: the guest holding master
+             * control (the one who typed the host's PIN) may drive the room. Everyone
+             * else is told why, instead of being silently ignored — a dead button is the
+             * most confusing answer this app can give.
+             */
+            is ClientToHost.PlayPause -> {
+                if (masterControl.isHolder(clientId)) {
+                    broadcastState(rm.togglePlayPause())
+                } else {
+                    server?.sendToClient(clientId, HostToClient.Error(masterControl.checkTransport(clientId).reason))
+                }
+            }
+
+            is ClientToHost.Skip -> {
+                if (masterControl.isHolder(clientId)) {
+                    pendingNextRequester = null
+                    broadcastState(rm.skipOrNext())
+                } else {
+                    server?.sendToClient(clientId, HostToClient.Error(masterControl.checkTransport(clientId).reason))
+                }
+            }
 
             is ClientToHost.NextRequest -> {
                 val guestId = server?.sessions?.guestIdFor(clientId) ?: return
@@ -723,7 +952,47 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            is ClientToHost.SetVolume -> Unit
+            is ClientToHost.SetVolume -> {
+                if (masterControl.isHolder(clientId)) {
+                    val state = rm.setVolume(message.level)
+                    AppContainer.getAudioPlayer(applicationContext).setVolume(state.volume)
+                    broadcastState(state)
+                }
+            }
+
+            is ClientToHost.RequestMaster -> {
+                val guestId = server?.sessions?.guestIdFor(clientId)
+                if (guestId == null) {
+                    server?.sendToClient(clientId, HostToClient.MasterDenied("Join the room first."))
+                    return
+                }
+                val result = pinStore.attempt(clientId, message.pin)
+                if (!result.granted) {
+                    server?.sendToClient(
+                        clientId,
+                        HostToClient.MasterDenied(result.message, result.retryAfterMs)
+                    )
+                    return
+                }
+                val guestName = rm.guestNameFor(guestId)
+                masterControl.grant(clientId, guestId, guestName)
+                server?.setMaster(clientId)
+                val state = rm.setMasterGuest(guestId)
+                server?.sendToClient(clientId, HostToClient.MasterGranted(masterControl.current()?.expiresAtMs ?: 0))
+                server?.broadcast(HostToClient.MasterChanged(guestId, guestName))
+                broadcastState(state)
+            }
+
+            is ClientToHost.ReleaseMaster -> {
+                if (masterControl.release(clientId)) {
+                    server?.clearMaster()
+                    val state = rm.setMasterGuest(null)
+                    server?.broadcast(HostToClient.MasterChanged(null, null))
+                    broadcastState(state)
+                }
+            }
+
+            is ClientToHost.Ping -> Unit // answered by HostServer itself
 
             is ClientToHost.MicToggle -> {
                 val guestId = server?.sessions?.guestIdFor(clientId) ?: return
@@ -1055,15 +1324,32 @@ class MainActivity : ComponentActivity() {
     private fun connectAsGuest(name: String, rawHostInput: String) {
         val parsed = parseHostAddress(rawHostInput)
         if (parsed == null) {
-            connectionError = "Invalid host address. Expected e.g. 192.168.1.50:8080"
+            connectionError = "That does not look like an address. Try 192.168.1.50, " +
+                "or scan the QR code on the TV."
+            linkProblem = LinkDiagnostics.Verdict(
+                LinkDiagnostics.Severity.PROBLEM,
+                "That is not an address this phone can dial.",
+                "It should look like 192.168.1.50 or 192.168.1.50:8080."
+            )
             return
         }
         val (hostIp, port) = parsed
+        // Catch the two mistakes that are invisible on screen — different network, or the
+        // guest's own address — before spending ten seconds on a TCP timeout.
+        val comparison = LinkDiagnostics.compare(hostIp, localIpAddress)
+        if (comparison.severity == LinkDiagnostics.Severity.PROBLEM) {
+            // Still allowed: the addresses might be a hotspot we cannot introspect. The
+            // warning is shown, not enforced, because being wrong here is worse than slow.
+            linkProblem = comparison
+        } else {
+            linkProblem = null
+        }
         AppContainer.saveLastHost(this, "$hostIp:$port")
         clearSearchState()
         connectionError = null
         isConnectingGuest = true
         connectedHostDisplay = "$hostIp:$port"
+        discovery.stopListening()
 
         guestClient?.disconnect()
         val requestedRoom = parseRoomToken(rawHostInput).orEmpty()
@@ -1077,6 +1363,7 @@ class MainActivity : ComponentActivity() {
             onConnected = {
                 isConnectingGuest = false
                 isReconnectingGuest = false
+                linkProblem = null
                 appMode = AppMode.GUEST
             },
             onReconnecting = { attempt ->
@@ -1103,9 +1390,32 @@ class MainActivity : ComponentActivity() {
                     }
                     is HostToClient.SongAdded -> Unit
                     is HostToClient.AudioConfig -> Unit
+                    is HostToClient.Pong -> Unit // measured inside GuestClient
+                    is HostToClient.MasterGranted -> {
+                        hasMasterControl = true
+                        masterMessage = "You have master control. Play, skip and volume are on your phone now."
+                        masterDeniedRetryMs = 0
+                    }
+                    is HostToClient.MasterDenied -> {
+                        hasMasterControl = false
+                        masterMessage = msg.reason
+                        masterDeniedRetryMs = msg.retryAfterMs
+                    }
+                    is HostToClient.MasterChanged -> {
+                        // Somebody else's PIN beat ours, or they handed it back.
+                        if (msg.guestId == null || msg.guestId != guestId) {
+                            hasMasterControl = false
+                        }
+                    }
                     is HostToClient.JoinRejected -> {
-                        // A different room owns this QR. Do not sit in the wrong party.
+                        // A different room owns this QR, or this APK is too old.
                         connectionError = msg.reason
+                        linkProblem = LinkDiagnostics.Verdict(
+                            LinkDiagnostics.Severity.PROBLEM,
+                            msg.reason,
+                            if (msg.needsUpdate) "Install the newest APK from the release page, then join again."
+                            else "Scan the QR code that is on the TV right now."
+                        )
                         guestClient?.disconnect()
                         guestClient = null
                         appMode = AppMode.LOBBY
@@ -1121,8 +1431,14 @@ class MainActivity : ComponentActivity() {
                 if (appMode == AppMode.GUEST) {
                     appMode = AppMode.LOBBY
                     connectionError = reason ?: "Disconnected from host"
+                    linkProblem = LinkDiagnostics.afterFailure(
+                        LinkDiagnostics.compare(hostIp, localIpAddress)
+                    )
                 } else if (!reason.isNullOrBlank()) {
                     connectionError = reason
+                    linkProblem = LinkDiagnostics.afterFailure(
+                        LinkDiagnostics.compare(hostIp, localIpAddress)
+                    )
                 }
             }
         )
@@ -1135,8 +1451,43 @@ class MainActivity : ComponentActivity() {
         guestClient?.send(ClientToHost.Leave(guestId))
         guestClient?.disconnect()
         guestClient = null
+        hasMasterControl = false
+        masterMessage = null
+        masterDeniedRetryMs = 0
+        linkProblem = null
         clearSearchState()
         appMode = AppMode.LOBBY
+    }
+
+    /**
+     * Drops whoever holds master control and tells every guest.
+     *
+     * Used when the PIN changes, when the host revokes it by hand, and when the room ends.
+     * The guest's own UI flips back to "ask the host" on the broadcast, so the host never
+     * has to chase someone down.
+     */
+    private fun revokeMasterControl() {
+        if (masterControl.current() == null && hostServer?.masterClientId == null) return
+        masterControl.revoke()
+        hostServer?.clearMaster()
+        val state = AppContainer.getRoomManager().setMasterGuest(null)
+        hostServer?.broadcast(HostToClient.MasterChanged(null, null))
+        broadcastState(state)
+    }
+
+    /** Fingerprint of the room token, the only part of it that is ever broadcast. */
+    private fun roomTokenFingerprint(): String {
+        if (roomToken.isEmpty()) return ""
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(roomToken.toByteArray())
+        return digest.take(4).joinToString("") { "%02x".format(it) }
+    }
+
+    /** Called by the lobby when a room beacon is tapped. */
+    private fun joinNearbyRoom(room: DiscoveryPacket.Announcement) {
+        pendingGuestNameForScan = guestName
+        discovery.stopListening()
+        connectAsGuest(guestName, "${room.address}:${room.port}")
     }
 
     private fun performGuestSearch(query: String) {
@@ -1292,6 +1643,7 @@ class MainActivity : ComponentActivity() {
         } else if (appMode == AppMode.GUEST) {
             disconnectGuest()
         }
+        discovery.stop()
         AppContainer.shutdown()
         super.onDestroy()
     }
@@ -1312,6 +1664,90 @@ class MainActivity : ComponentActivity() {
 
         fun parseRoomToken(input: String): String? = HostAddress.roomToken(input)
     }
+}
+
+/**
+ * Change or remove the host PIN after onboarding.
+ *
+ * Deliberately small and self-explaining: a host opens this mid-party because a guest
+ * asked for control, so it must not read like a security questionnaire.
+ */
+@Composable
+private fun PinEditorDialog(
+    hasPin: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+    onRemove: () -> Unit,
+) {
+    var pin by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (hasPin) "Change the master PIN" else "Set a master PIN") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "A guest can type this on their own phone to play, skip and change " +
+                        "volume. Only one guest can hold it at a time, and it ends when they " +
+                        "disconnect.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = {
+                        pin = it.filter { c -> c.isDigit() }.take(PinVault.MAX_LENGTH)
+                        error = null
+                    },
+                    label = { Text("New PIN (${PinVault.MIN_LENGTH}–${PinVault.MAX_LENGTH} digits)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(8.dp),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword
+                    ),
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()
+                )
+                if (pin.length >= PinVault.MIN_LENGTH && PinVault.isTooObvious(pin)) {
+                    Text(
+                        text = "Easy to guess — fine for a living room, weak for a public bar.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StagePalette.Amber
+                    )
+                }
+                if (error != null) {
+                    Text(
+                        text = error!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    when {
+                        pin.length < PinVault.MIN_LENGTH ->
+                            error = "Use at least ${PinVault.MIN_LENGTH} digits."
+                        else -> onSave(pin)
+                    }
+                }
+            ) { Text("Save") }
+        },
+        dismissButton = {
+            Row {
+                if (hasPin) {
+                    TextButton(onClick = onRemove) {
+                        Text("Turn off", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        }
+    )
 }
 
 /**

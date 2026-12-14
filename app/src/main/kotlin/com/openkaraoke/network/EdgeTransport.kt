@@ -60,6 +60,22 @@ class EdgeTransport(
     var audioDropped: Long = 0
         private set
 
+    /**
+     * Wall-clock time of the last *complete* inbound packet.
+     *
+     * The read loop is blocking, so a phone that disappears without a FIN leaves it
+     * parked forever and the guest's slot is never freed. The host pings every 5 s, so
+     * this timestamp is the liveness signal the heartbeat loop checks.
+     */
+    @Volatile
+    var lastInboundMs: Long = System.currentTimeMillis()
+        private set
+
+    /** Called by the owner's read loop after each successful [NetworkProtocol.readPacket]. */
+    fun markInbound() {
+        lastInboundMs = System.currentTimeMillis()
+    }
+
     val isOpen: Boolean get() = !closed
 
     /**
