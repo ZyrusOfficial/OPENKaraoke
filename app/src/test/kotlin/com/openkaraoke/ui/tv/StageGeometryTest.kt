@@ -65,4 +65,26 @@ class StageGeometryTest {
             assertEquals(StageGeometry.TARGET_ASPECT, bw / bh, 0.001f)
         }
     }
+
+    @Test
+    fun `mirror squish width is derived from the screen height only`() {
+        // The TV always ends up 16:9, so the stage width has to be height * 16/9
+        // regardless of how wide the phone panel actually is.
+        assertEquals(1920, mirrorStageWidthPx(1080))
+        assertEquals(2160, mirrorStageWidthPx(1215))
+    }
+
+    @Test
+    fun `mirror squish on a 2340x1080 panel squashes by the phone aspect`() {
+        val screenW = 2340f
+        val screenH = 1080f
+        val stageW = mirrorStageWidthPx(1080).toFloat()
+        // Drawing the stage across the full panel stretches it by this factor...
+        val stretch = screenW / stageW
+        // ...and the TV's stretch back to 16:9 is exactly (screenW / screenH) / (16/9).
+        val tvStretch = (screenW / screenH) / StageGeometry.TARGET_ASPECT
+        assertEquals(tvStretch, stretch, 0.001f)
+        // Net effect: 16:9 video, no letterbox bars, full panel used.
+        assertEquals(16f / 9f, (stageW / screenH), 0.001f)
+    }
 }

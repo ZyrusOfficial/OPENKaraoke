@@ -2,8 +2,6 @@ package com.openkaraoke.ui.tv
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -90,3 +88,15 @@ fun SixteenNineStage(
         }
     }
 }
+
+/**
+ * Width, in pixels, of the stage when it has to be pre-distorted for a mirroring
+ * path that stretches the phone frame back to 16:9.
+ *
+ * We lay the whole 16:9 UI out at this width (and at the screen's full height),
+ * then draw it across the phone's real width. On the phone the picture is
+ * therefore distorted to fill the whole panel (no black bars, no 16:9 box), and
+ * the TV/dongle's stretch puts it back to correct geometry.
+ */
+fun mirrorStageWidthPx(screenHeightPx: Int): Int =
+    (screenHeightPx * StageGeometry.TARGET_ASPECT).roundToInt()

@@ -16,6 +16,7 @@ object AppContainer {
     private const val KEY_GUEST_NAME = "guest_name"
     private const val KEY_LAST_HOST = "last_host_ip"
     private const val KEY_FORCE_MIRRORED_STAGE = "force_mirrored_stage"
+    private const val KEY_SQUASH_FOR_MIRROR = "squash_for_mirror"
 
     private var micStreamer: MicStreamer? = null
     private var audioPlayer: AudioPlayer? = null
@@ -97,6 +98,25 @@ object AppContainer {
         return context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(KEY_FORCE_MIRRORED_STAGE, false)
+    }
+
+    /**
+     * Some TVs / dongles stretch whatever the phone sends back to 16:9. With this
+     * on, the mirrored stage is drawn pre-squashed to the phone's real resolution so
+     * that the TV restore step lands on correct 16:9 geometry.
+     */
+    fun setSquashForMirror(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SQUASH_FOR_MIRROR, enabled)
+            .apply()
+    }
+
+    fun isSquashForMirror(context: Context): Boolean {
+        return context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SQUASH_FOR_MIRROR, false)
     }
 
     fun getMicStreamer(): MicStreamer {

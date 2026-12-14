@@ -19,6 +19,8 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -56,6 +58,9 @@ fun HostPhoneScreen(
     hasExternalTv: Boolean = false,
     tvOutputModeLabel: String = "",
     forceMirroredStage: Boolean = false,
+    squashForMirror: Boolean = false,
+    onToggleSquashForMirror: () -> Unit = {},
+    onToggleStatus: () -> Unit = {},
     displayDiagnostics: String = "",
     videoError: String? = null,
     autoAdvancePaused: Boolean = false,
@@ -259,6 +264,66 @@ fun HostPhoneScreen(
                     }
                 }
 
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.SwapHoriz,
+                                    contentDescription = null,
+                                    tint = if (squashForMirror) StagePalette.Emerald else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Stretch fix for this TV",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    Text(
+                                        text = if (squashForMirror) {
+                                            "On — the picture is pre-squashed to this screen so the TV restores 16:9"
+                                        } else {
+                                            "Off — turn on if the TV picture looks too wide or stretched"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(checked = squashForMirror, onCheckedChange = { onToggleSquashForMirror() })
+                            }
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 10.dp),
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Subtitles,
+                                    contentDescription = null,
+                                    tint = if (roomState.showStatus) StagePalette.Emerald else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Now-playing bar on TV",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    Text(
+                                        text = "Off keeps the video full screen; the QR badge is unaffected",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(checked = roomState.showStatus, onCheckedChange = { onToggleStatus() })
+                            }
+                        }
+                    }
+                }
+
                 if (!hasExternalTv) {
                     item {
                         Surface(
@@ -309,8 +374,10 @@ fun HostPhoneScreen(
                     }
                 }
 
-                // QR invite card when visible or no guests yet
-                if (roomState.qrVisible || roomState.guestCount == 0) {
+                // QR invite card mirrors the host's choice exactly: if the host hides
+                // the QR it disappears here too (no guest-count override), so the TV
+                // badge and this card never disagree.
+                if (roomState.qrVisible) {
                     item {
                         Surface(
                             shape = RoundedCornerShape(20.dp),

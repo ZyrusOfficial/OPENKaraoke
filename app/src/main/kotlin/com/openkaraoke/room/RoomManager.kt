@@ -199,6 +199,14 @@ class RoomManager(
         updateState { copy(qrVisible = visible) }
     }
 
+    fun setShowStatus(visible: Boolean): RoomState = synchronized(lock) {
+        updateState { copy(showStatus = visible) }
+    }
+
+    fun toggleShowStatus(): RoomState = synchronized(lock) {
+        updateState { copy(showStatus = !showStatus) }
+    }
+
     fun toggleQrVisible(): RoomState = synchronized(lock) {
         updateState { copy(qrVisible = !qrVisible) }
     }

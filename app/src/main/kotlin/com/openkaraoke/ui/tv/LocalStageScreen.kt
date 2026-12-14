@@ -1,5 +1,10 @@
 package com.openkaraoke.ui.tv
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,16 +16,17 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.dp
 import com.openkaraoke.model.RoomState
 import com.openkaraoke.ui.theme.StagePalette
@@ -45,6 +51,15 @@ import kotlinx.coroutines.delay
  *
  * So when no presentation display exists we render the stage fullscreen on the
  * phone itself, in landscape, and let the mirroring path carry it to the TV.
+ *
+ * Interaction model
+ * -----------------
+ * The song owns the screen. Nothing is permanently painted over the video except
+ * the small QR badge, which the host can turn off. A single tap brings up a small
+ * floating control pop that fades itself out again after a few idle seconds.
+ *
+ * @param squashForMirror draw the stage pre-squashed to the phone's real panel size
+ *   so a TV/dongle that stretches the picture back to 16:9 shows correct geometry.
  */
 @Composable
 fun LocalStageScreen(
@@ -56,15 +71,20 @@ fun LocalStageScreen(
     onVideoEnded: () -> Unit = {},
     videoError: String? = null,
     onVideoError: (String) -> Unit = {},
-    onSongUnplayable: (String) -> Unit = {}
+    onSongUnplayable: (String) -> Unit = {},
+    squashForMirror: Boolean = false,
+    onToggleStatus: () -> Unit = {}
 ) {
-    var controlsVisible by remember { mutableStateOf(true) }
+    // The pop starts hidden: the picture is the product. It appears on tap, and on
+    // every action, then hides itself again.
+    var controlsVisible by remember { mutableStateOf(false) }
     var interactionTick by remember { mutableStateOf(0) }
 
-    // Auto-hide the control strip so it never ends up baked into the TV picture.
+    val videoPlaying = roomState.currentSong != null && !roomState.playbackFailed
+
     LaunchedEffect(interactionTick) {
         if (controlsVisible) {
-            delay(5000)
+            delay(4000)
             controlsVisible = false
         }
     }
@@ -74,19 +94,29 @@ fun LocalStageScreen(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        TvScreen(
-            roomState = roomState,
-            showQr = roomState.qrVisible,
-            enablePlayer = true,
-            onVideoEnded = onVideoEnded,
-            videoError = videoError,
-            onVideoError = onVideoError,
-            onSongUnplayable = onSongUnplayable
-        )
+        // The stage itself. When squashing, the whole 16:9 UI is scaled down
+        // horizontally to the phone's real panel aspect; the TV restores it.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (squashForMirror) Modifier.squashForMirror() else Modifier)
+        ) {
+            TvScreen(
+                roomState = roomState,
+                showQr = roomState.qrVisible,
+                enablePlayer = true,
+                onVideoEnded = onVideoEnded,
+                videoError = videoError,
+                onVideoError = onVideoError,
+                onSongUnplayable = onSongUnplayable,
+                forceStatusVisible = !videoPlaying || roomState.showStatus
+            )
+        }
 
-        // Transparent tap catcher ON TOP of the stage (and of the WebView), so
-        // bringing the control strip back always works — an embedded WebView would
-        // otherwise swallow every touch on the video area.
+        // Tap catcher ON TOP of the stage (and of the WebView), so bringing the pop
+        // back always works — an embedded WebView would otherwise swallow every touch
+        // on the video area. Taps that miss the pop just wake it; the next tap on the
+        // same spot reaches the player again.
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -94,87 +124,125 @@ fun LocalStageScreen(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) {
-                    controlsVisible = !controlsVisible
+                    controlsVisible = true
                     interactionTick++
                 }
         )
 
-        if (controlsVisible) {
-            Box(modifier = Modifier.align(Alignment.BottomCenter)) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color(0xE6101018),
-                    border = BorderStroke(1.dp, StagePalette.Border),
-                    modifier = Modifier.padding(bottom = 18.dp)
+        // Small floating pop, bottom-left so it never covers the QR corner.
+        AnimatedVisibility(
+            visible = controlsVisible,
+            enter = fadeIn() + scaleIn(initialScale = 0.92f),
+            exit = fadeOut() + scaleOut(targetScale = 0.92f),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(18.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = Color(0xE6101018),
+                border = BorderStroke(1.dp, StagePalette.Border),
+                shadowElevation = 12.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    IconButton(
+                        onClick = {
+                            onPlayPause()
+                            interactionTick++
+                        }
                     ) {
-                        IconButton(
-                            onClick = {
-                                onPlayPause()
-                                interactionTick++
-                            }
-                        ) {
-                            Icon(
-                                imageVector = if (roomState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (roomState.isPlaying) "Pause" else "Play",
-                                tint = Color.White
-                            )
+                        Icon(
+                            imageVector = if (roomState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (roomState.isPlaying) "Pause" else "Play",
+                            tint = Color.White
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            onSkip()
+                            interactionTick++
                         }
-                        IconButton(
-                            onClick = {
-                                onSkip()
-                                interactionTick++
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.SkipNext,
-                                contentDescription = "Skip",
-                                tint = Color.White
-                            )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SkipNext,
+                            contentDescription = "Skip",
+                            tint = Color.White
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            onToggleQr()
+                            interactionTick++
                         }
-                        IconButton(
-                            onClick = {
-                                onToggleQr()
-                                interactionTick++
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.QrCode2,
-                                contentDescription = "Toggle guest QR",
-                                tint = if (roomState.qrVisible) StagePalette.Emerald else Color.White
-                            )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.QrCode2,
+                            contentDescription = "Toggle guest QR",
+                            tint = if (roomState.qrVisible) StagePalette.Emerald else Color.White
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            onToggleStatus()
+                            interactionTick++
                         }
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Surface(
-                            onClick = onOpenControls,
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.height(40.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Tune,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Host Controls",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            }
-                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Subtitles,
+                            contentDescription = "Toggle now-playing bar",
+                            tint = if (roomState.showStatus) StagePalette.Emerald else Color.White
+                        )
+                    }
+                    IconButton(onClick = onOpenControls) {
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = "Host controls",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             }
         }
     }
 }
+
+/**
+ * Squash the stage to the phone's real panel aspect ratio.
+ *
+ * A 2340x1080 phone is 19.5:9. A TV that stretches whatever arrives back to 16:9
+ * will therefore make everything ~22% too wide. Scaling the drawing down on X by
+ * exactly that factor cancels the stretch: what the phone shows looks squashed
+ * (expected), what the TV shows is correct 16:9 at the phone's full resolution.
+ */
+private fun Modifier.squashForMirror(): Modifier = this.then(
+    Modifier.layout { measurable, constraints ->
+        val w = constraints.maxWidth
+        val h = constraints.maxHeight
+        if (w <= 0 || h <= 0) {
+            val placeable = measurable.measure(constraints)
+            return@layout layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+        }
+        val targetW = mirrorStageWidthPx(h).coerceAtMost(w)
+        if (targetW >= w) {
+            // Screen is already 16:9 or narrower: nothing to pre-compensate.
+            val placeable = measurable.measure(constraints)
+            return@layout layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+        }
+        // Lay the stage out at the squashed width but at full height, then scale the
+        // drawing back up to the real width. Content keeps its 16:9 geometry.
+        val scale = w.toFloat() / targetW.toFloat()
+        val placeable = measurable.measure(
+            constraints.copy(minWidth = targetW, maxWidth = targetW, minHeight = h, maxHeight = h)
+        )
+        layout(w, h) {
+            placeable.placeWithLayer(0, 0) {
+                scaleX = scale
+                scaleY = 1f
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+            }
+        }
+    }
+)

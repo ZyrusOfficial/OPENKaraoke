@@ -104,6 +104,12 @@ class MainActivity : ComponentActivity() {
     private var showHostControlsSheet by mutableStateOf(false)
 
     /**
+     * The TV/dongle stretches the phone picture back to 16:9. When true the mirrored
+     * stage is pre-squashed to the phone's real panel so the TV geometry is right.
+     */
+    private var squashForMirror by mutableStateOf(false)
+
+    /**
      * Manual override: render the stage on the phone even when Android reports a
      * secondary display. Needed because some wired dongle setups expose a display
      * that the hardware then ignores, leaving the TV on a plain screen mirror.
@@ -182,6 +188,7 @@ class MainActivity : ComponentActivity() {
         val activity = this
         savedApiKey = AppContainer.getSavedApiKey(this)
         forceMirroredStage = AppContainer.isForceMirroredStage(this)
+        squashForMirror = AppContainer.isSquashForMirror(this)
         guestName = AppContainer.getSavedGuestName(this)
         localIpAddress = HostServer.getHostIpAddress(this)
         val lastHost = AppContainer.getLastHost(this)
@@ -203,6 +210,15 @@ class MainActivity : ComponentActivity() {
                                 "No secondary display — this dongle mirrors the phone screen"
                         },
                         forceMirroredStage = forceMirroredStage,
+                        squashForMirror = squashForMirror,
+                        onToggleSquashForMirror = {
+                            squashForMirror = !squashForMirror
+                            AppContainer.setSquashForMirror(activity, squashForMirror)
+                        },
+                        onToggleStatus = {
+                            val state = AppContainer.getRoomManager().toggleShowStatus()
+                            broadcastState(state)
+                        },
                         displayDiagnostics = displayDiagnostics,
                         videoError = videoError,
                         autoAdvancePaused = autoAdvancePaused,
@@ -386,7 +402,12 @@ class MainActivity : ComponentActivity() {
                                     Log.w(TAG, "Stage video error: $message")
                                 },
                                 onSongUnplayable = { reason -> handleUnplayableSong(reason) },
-                                videoError = videoError
+                                videoError = videoError,
+                                squashForMirror = squashForMirror,
+                                onToggleStatus = {
+                                    val state = AppContainer.getRoomManager().toggleShowStatus()
+                                    broadcastState(state)
+                                }
                             )
                         } else {
                             hostConsole()

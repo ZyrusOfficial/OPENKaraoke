@@ -56,7 +56,10 @@ data class RoomState(
     val isPlaying: Boolean = false,
     val currentPositionMs: Long = 0,
     val volume: Float = 0.8f,
+    /** The join QR badge on the TV stage (a small corner blob; independent of video). */
     val qrVisible: Boolean = true,
+    /** The Up Next / now-playing status panel. Hiding status never hides the QR. */
+    val showStatus: Boolean = true,
     val hasYouTubeApiKey: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
