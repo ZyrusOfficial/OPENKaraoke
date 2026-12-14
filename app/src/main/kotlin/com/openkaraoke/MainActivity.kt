@@ -72,6 +72,7 @@ import com.openkaraoke.network.HostServer
 import com.openkaraoke.network.LinkDiagnostics
 import com.openkaraoke.network.RoomDiscovery
 import com.openkaraoke.security.MasterControl
+import com.openkaraoke.security.MasterSearchPolicy
 import com.openkaraoke.security.PinStore
 import com.openkaraoke.security.PinVault
 import com.openkaraoke.ui.security.MasterControlScreen
@@ -191,6 +192,16 @@ class MainActivity : ComponentActivity() {
     private var hasMasterControl by mutableStateOf(false)
     /** Guest-side sheet asking for the host PIN. */
     private var showMasterSheet by mutableStateOf(false)
+    /** Master preference: spend this phone's own YouTube keys instead of the host's. */
+    private var masterUsesOwnKeys by mutableStateOf(false)
+    /** One-line explanation of where the last search ran, shown under the field. */
+    private var searchRouteNote by mutableStateOf("")
+    /** How many keys the host said it used, for the note above. */
+    private var hostKeyCount by mutableStateOf(0)
+    /** Pending "remove this guest?" confirmation: id to name. */
+    private var kickTarget by mutableStateOf<Pair<String, String>?>(null)
+    /** Set when this guest was removed by the host/master; shown once in the lobby. */
+    private var wasRemovedReason by mutableStateOf<String?>(null)
 
     /** Name of the guest who asked the host to move on, cleared when it is actioned. */
     private var pendingNextRequester by mutableStateOf<String?>(null)
@@ -257,6 +268,7 @@ class MainActivity : ComponentActivity() {
         val activity = this
         pinStore = PinStore(this)
         needsPinOnboarding = pinStore.needsOnboarding()
+        masterUsesOwnKeys = AppContainer.masterUsesOwnKeys(this)
         savedApiKeys = AppContainer.getSavedApiKeys(this)
         savedApiKey = savedApiKeys.firstOrNull().orEmpty()
         forceMirroredStage = AppContainer.isForceMirroredStage(this)
@@ -482,6 +494,29 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // Confirm removing a guest: the master is on a phone in a dark room, so
+                // one tap must not end someone's turn.
+                kickTarget?.let { (targetId, name) ->
+                    AlertDialog(
+                        onDismissRequest = { kickTarget = null },
+                        title = { Text("Remove $name?") },
+                        text = {
+                            Text(
+                                "They will be disconnected and have to scan the QR code again to " +
+                                    "rejoin. Their queued songs stay in the queue."
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { sendKick(targetId) }) {
+                                Text("Remove", color = MaterialTheme.colorScheme.error)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { kickTarget = null }) { Text("Keep them") }
+                        }
+                    )
+                }
+
                 // Host-side PIN editor (change / remove), reachable from room settings.
                 if (showPinEditor) {
                     PinEditorDialog(
@@ -541,6 +576,8 @@ class MainActivity : ComponentActivity() {
                             apiKeys = savedApiKeys,
                             isConnecting = isConnectingGuest,
                             connectionError = connectionError,
+                            removedReason = wasRemovedReason,
+                            onDismissRemoved = { wasRemovedReason = null },
                             linkProblem = linkProblem,
                             nearbyRooms = nearbyRooms,
                             hasPin = pinStore.hasPin(),
@@ -640,6 +677,13 @@ class MainActivity : ComponentActivity() {
                             linkRttMs = guestRttMs,
                             hasMasterControl = hasMasterControl,
                             masterMessage = masterMessage,
+                            searchRouteNote = searchRouteNote,
+                            masterUsesOwnKeys = masterUsesOwnKeys,
+                            onToggleMasterUsesOwnKeys = { enabled ->
+                                masterUsesOwnKeys = enabled
+                                AppContainer.setMasterUsesOwnKeys(this, enabled)
+                            },
+                            onKickGuest = { targetId, name -> confirmKick(targetId, name) },
                             onOpenMasterControl = { showMasterSheet = true },
                             onRequestNext = {
                                 guestClient?.send(ClientToHost.NextRequest(guestId))
@@ -908,6 +952,11 @@ class MainActivity : ComponentActivity() {
                 broadcastState(state)
             }
 
+            /*
+             * Playlist edits. A guest may already reorder/remove freely (the queue is
+             * shared, like a piece of paper passed around), so master control adds nothing
+             * here — the *member* removal below is the new authority.
+             */
             is ClientToHost.RemoveSong -> {
                 if (server?.sessions?.guestIdFor(clientId) == null) return
                 broadcastState(rm.removeSong(message.position))
@@ -993,6 +1042,49 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            /*
+             * Removing a member is the one *destructive* thing master control grants, so it
+             * is gated harder than the transport buttons:
+             *
+             *  - only the current holder, checked against the socket (not the payload);
+             *  - never the host's own phone, and never the master themselves;
+             *  - the target is resolved through the session registry, so a guest that
+             *    reconnected on a new socket is still the same person;
+             *  - the removed phone is told *why* before the socket closes, so it stops
+             *    reconnecting instead of treating it as a network glitch.
+             */
+            is ClientToHost.KickGuest -> {
+                val decision = masterControl.checkTransport(clientId)
+                if (!decision.allowed) {
+                    server?.sendToClient(clientId, HostToClient.Error(decision.reason))
+                    return
+                }
+                val targetGuestId = message.targetGuestId
+                if (targetGuestId.isBlank()) return
+                if (targetGuestId == masterControl.current()?.guestId) {
+                    server?.sendToClient(clientId, HostToClient.Error("You can't remove yourself."))
+                    return
+                }
+                val targetName = rm.guestNameFor(targetGuestId)
+                if (targetName == null) {
+                    // Already gone; no-op rather than an error, because two masters tapping
+                    // at once is a normal race and not worth a scary message.
+                    return
+                }
+                val reasonText = message.reason.ifBlank { "The host removed you from the room." }
+                val targetSocket = server?.sessions?.clientIdForGuest(targetGuestId)
+                if (targetSocket != null) {
+                    server?.removeClient(targetSocket, reasonText)
+                }
+                // removeClient already unbound the session and fired onClientDisconnected,
+                // which drops master control if it was theirs. Do the room bookkeeping even
+                // when the socket was already half-open.
+                val afterKick = rm.leaveGuest(targetGuestId)
+                server?.broadcast(HostToClient.MasterChanged(afterKick.masterGuestId, afterKick.masterGuestName))
+                broadcastState(afterKick)
+                if (targetName == pendingNextRequester) pendingNextRequester = null
+            }
+
             is ClientToHost.Ping -> Unit // answered by HostServer itself
 
             is ClientToHost.MicToggle -> {
@@ -1016,20 +1108,28 @@ class MainActivity : ComponentActivity() {
                             .search(message.query)
                             .map { it.toSong() }
                     }
+                    val api = AppContainer.getYouTubeApi(applicationContext)
                     result.fold(
                         onSuccess = { songs ->
                             server?.sendToClient(
                                 clientId,
-                                HostToClient.SearchResults(message.requestId, songs)
+                                HostToClient.SearchResults(
+                                    requestId = message.requestId,
+                                    songs = songs,
+                                    searchedByHost = true,
+                                    hostKeyCount = api.keyCount()
+                                )
                             )
                         },
                         onFailure = { err ->
                             server?.sendToClient(
                                 clientId,
                                 HostToClient.SearchResults(
-                                    message.requestId,
-                                    emptyList(),
-                                    err.message ?: "Search failed"
+                                    requestId = message.requestId,
+                                    songs = emptyList(),
+                                    error = err.message ?: "Search failed",
+                                    searchedByHost = true,
+                                    hostKeyCount = api.keyCount()
                                 )
                             )
                         }
@@ -1384,6 +1484,12 @@ class MainActivity : ComponentActivity() {
                             isSearching = false
                             searchResults = msg.songs
                             searchError = msg.error
+                            if (msg.hostKeyCount > 0) hostKeyCount = msg.hostKeyCount
+                            if (msg.searchedByHost && searchRouteNote.isBlank()) {
+                                searchRouteNote = MasterSearchPolicy.describe(
+                                    MasterSearchPolicy.Route.HOST, hasMasterControl, msg.hostKeyCount
+                                )
+                            }
                         }
                     }
                     is HostToClient.Error -> {
@@ -1407,6 +1513,23 @@ class MainActivity : ComponentActivity() {
                         if (msg.guestId == null || msg.guestId != guestId) {
                             hasMasterControl = false
                         }
+                    }
+                    is HostToClient.Removed -> {
+                        /*
+                         * Being removed is *not* a network failure. Without this branch the
+                         * guest would reconnect with jittered backoff, re-join the same
+                         * room, and the master would have to remove them twelve times.
+                         * So: stop reconnecting, say why, and land in the lobby.
+                         */
+                        wasRemovedReason = msg.reason.ifBlank { "You were removed from the room." }
+                        hasMasterControl = false
+                        masterMessage = null
+                        disableMicStreaming(notifyHost = false)
+                        guestClient?.leaveForGood()
+                        guestClient = null
+                        isConnectingGuest = false
+                        isReconnectingGuest = false
+                        appMode = AppMode.LOBBY
                     }
                     is HostToClient.JoinRejected -> {
                         // A different room owns this QR, or this APK is too old.
@@ -1461,6 +1584,29 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
+     * Two-step removal.
+     *
+     * Removing someone is irreversible from their side (they have to re-scan), and the
+     * master is holding a phone, in a dark room, possibly mid-song. A single accidental tap
+     * on "Remove" next to a name must not end someone's turn, so the request goes through a
+     * confirmation that names the person.
+     */
+    private fun confirmKick(targetGuestId: String, name: String) {
+        kickTarget = targetGuestId to name
+    }
+
+    private fun sendKick(targetGuestId: String) {
+        guestClient?.send(
+            ClientToHost.KickGuest(
+                targetGuestId = targetGuestId,
+                guestId = guestId,
+                reason = "The host removed you from the room."
+            )
+        )
+        kickTarget = null
+    }
+
+    /**
      * Drops whoever holds master control and tells every guest.
      *
      * Used when the PIN changes, when the host revokes it by hand, and when the room ends.
@@ -1491,27 +1637,59 @@ class MainActivity : ComponentActivity() {
         connectAsGuest(guestName, "${room.address}:${room.port}")
     }
 
+    /**
+     * A guest's search.
+     *
+     * The routing decision is [MasterSearchPolicy]'s, not an inline `if`, because there are
+     * four cases that look similar and one of them (a master who prefers their own keys but
+     * has none) must fall back rather than fail:
+     *
+     *  - a pasted link/video id resolves locally on any phone, no network, no keys;
+     *  - a plain guest asks the host, which is the only path that works without a key;
+     *  - a master asks the host by default, borrowing the room's quota;
+     *  - a master who switched "use my own keys" on spends their own, if they have one.
+     */
     private fun performGuestSearch(query: String) {
         if (query.isBlank()) return
         isSearching = true
         searchError = null
 
         val localApi = AppContainer.getYouTubeApi(applicationContext)
-        // Direct YouTube URL/ID or local key can resolve immediately without round-tripping
-        if (com.openkaraoke.youtube.YouTubeApi.extractVideoId(query) != null || localApi.hasKey()) {
+        val route = MasterSearchPolicy.route(
+            query = query,
+            hasMasterControl = hasMasterControl,
+            preferLocal = masterUsesOwnKeys,
+            localKeys = localApi.keyCount()
+        )
+        searchRouteNote = MasterSearchPolicy.describe(route, hasMasterControl, hostKeyCount)
+
+        if (route == MasterSearchPolicy.Route.LOCAL) {
             lifecycleScope.launch {
                 val res = runCatching { localApi.search(query).map { it.toSong() } }
                 withContext(Dispatchers.Main) {
                     isSearching = false
                     res.fold(
                         onSuccess = { searchResults = it },
-                        onFailure = { searchError = it.message ?: "Search failed" }
+                        onFailure = {
+                            // A local search that fails because every local key is out of
+                            // quota should still reach the room's keys before giving up.
+                            if (localApi.keyCount() > 0 && hasMasterControl) {
+                                hostSearch(query)
+                            } else {
+                                searchError = it.message ?: "Search failed"
+                            }
+                        }
                     )
                 }
             }
             return
         }
 
+        hostSearch(query)
+    }
+
+    /** Asks the host to run the query on the host's keys. */
+    private fun hostSearch(query: String) {
         val reqId = UUID.randomUUID().toString()
         activeSearchRequestId = reqId
         guestClient?.send(ClientToHost.SearchSongs(query, reqId, guestId))

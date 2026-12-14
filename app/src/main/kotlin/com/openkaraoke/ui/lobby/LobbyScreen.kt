@@ -105,6 +105,9 @@ fun LobbyScreen(
     apiKeys: List<String>,
     isConnecting: Boolean,
     connectionError: String?,
+    /** Set when the host or master removed this phone from a room. */
+    removedReason: String? = null,
+    onDismissRemoved: () -> Unit = {},
     linkProblem: LinkDiagnostics.Verdict?,
     nearbyRooms: List<DiscoveryPacket.Announcement>,
     hasPin: Boolean,
@@ -169,6 +172,38 @@ fun LobbyScreen(
                     onJoinManual = { onManualJoin(displayName.trim().ifBlank { "Guest" }, hostInput) },
                     onJoinNearby = onJoinNearby
                 )
+            }
+
+            if (!removedReason.isNullOrBlank()) {
+                // Distinct from a network error on purpose: nothing is broken and retrying
+                // the same room will just get you removed again.
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(Space.lg),
+                        verticalArrangement = Arrangement.spacedBy(Space.xs)
+                    ) {
+                        Text(
+                            text = "Removed from the room",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Text(
+                            text = removedReason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        TextButton(
+                            onClick = onDismissRemoved,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("OK", color = MaterialTheme.colorScheme.onErrorContainer)
+                        }
+                    }
+                }
             }
 
             if (linkProblem != null && linkProblem.severity != LinkDiagnostics.Severity.OK) {

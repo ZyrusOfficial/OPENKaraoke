@@ -258,6 +258,19 @@ class HostServer(
         }
     }
 
+    /**
+     * Tells a guest it was removed, then closes the socket.
+     *
+     * The message goes out *first* (and [EdgeTransport.send] queues rather than blocking,
+     * so the writer coroutine flushes it before the close below cancels that writer), which
+     * is what lets the removed phone stop reconnecting instead of treating the drop as a
+     * Wi-Fi hiccup and fighting its way back in.
+     */
+    fun removeClient(clientId: String, reason: String) {
+        sendToClient(clientId, HostToClient.Removed(reason))
+        disconnect(clientId)
+    }
+
     /** Sends to one socket. Returns false when unknown or closed. */
     fun sendToClient(clientId: String, message: HostToClient): Boolean {
         val client = clients[clientId] ?: return false

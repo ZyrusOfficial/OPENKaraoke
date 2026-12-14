@@ -133,6 +133,11 @@ class GuestClient(
         }
     }
 
+    /** Called by the owner when the host says this guest was removed. */
+    fun stopReconnecting() {
+        shouldReconnect = false
+    }
+
     private suspend fun readLoop() {
         val t = transport ?: return
         val input = t.input()
@@ -195,6 +200,25 @@ class GuestClient(
     fun sendAudio(pcm: ByteArray) {
         if (pcm.isEmpty()) return
         transport?.sendAudio(NetworkProtocol.encodeAudioFrame(pcm))
+    }
+
+    /**
+     * Abandons the room *permanently*: no reconnect, no goodbye message.
+     *
+     * Different from [disconnect] in one way that matters: a removed guest must not send
+     * `Leave` (the host has already forgotten them, and a late `Leave` would be confusing)
+     * and must not let the reconnect loop fire. The loop is cancelled *and* the flag is
+     * cleared before the transport closes, so `connectLoop` cannot restart it.
+     */
+    fun leaveForGood() {
+        shouldReconnect = false
+        isConnected = false
+        connectJob?.cancel()
+        connectJob = null
+        pingJob?.cancel()
+        pingJob = null
+        closeQuietly()
+        job.cancel()
     }
 
     /** Clean goodbye; stops the reconnect loop. */

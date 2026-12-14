@@ -19,6 +19,7 @@ object AppContainer {
     private const val KEY_LAST_HOST = "last_host_ip"
     private const val KEY_FORCE_MIRRORED_STAGE = "force_mirrored_stage"
     private const val KEY_SQUASH_FOR_MIRROR = "squash_for_mirror"
+    private const val KEY_MASTER_LOCAL_SEARCH = "master_uses_own_youtube_keys"
 
     private var micStreamer: MicStreamer? = null
     private var audioPlayer: AudioPlayer? = null
@@ -146,6 +147,27 @@ object AppContainer {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(KEY_SQUASH_FOR_MIRROR, false)
     }
+
+    /**
+     * Master-guest preference: run searches on this phone's own YouTube keys instead of
+     * borrowing the host's.
+     *
+     * Off by default. The whole reason a guest types the host's PIN is to borrow the
+     * room's setup, and silently spending their own quota would be a surprise. Persisted
+     * so the choice survives a restart, and per-phone so it never leaks into the host.
+     */
+    fun setMasterUsesOwnKeys(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_MASTER_LOCAL_SEARCH, enabled)
+            .apply()
+    }
+
+    fun masterUsesOwnKeys(context: Context): Boolean =
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_MASTER_LOCAL_SEARCH, false)
 
     fun getMicStreamer(): MicStreamer {
         return micStreamer ?: MicStreamer().also { micStreamer = it }

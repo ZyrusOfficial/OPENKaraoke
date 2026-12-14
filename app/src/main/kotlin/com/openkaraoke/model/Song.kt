@@ -130,6 +130,22 @@ sealed class ClientToHost {
     @Serializable
     data class SearchSongs(val query: String, val requestId: String, val guestId: String) : ClientToHost()
 
+    /**
+     * "Remove that guest from the room." Master control only.
+     *
+     * Targets a *guest id*, not a socket: the master cannot know another phone's socket,
+     * and a guest that reconnects on a new socket must still be removable. The host
+     * resolves the id to the current socket and refuses the request unless the sender
+     * holds master control (see [com.openkaraoke.security.MasterControl]).
+     */
+    @Serializable
+    data class KickGuest(
+        val targetGuestId: String,
+        /** Sender, so the host can log/attribute; identity is still the socket. */
+        val guestId: String = "",
+        val reason: String = "",
+    ) : ClientToHost()
+
     /** Latency probe. The host answers immediately; the guest measures the round trip. */
     @Serializable
     data class Ping(val seq: Long, val sentAtMs: Long) : ClientToHost()
@@ -163,7 +179,19 @@ sealed class HostToClient {
     @Serializable
     data class SongAdded(val song: Song, val addedBy: String) : HostToClient()
     @Serializable
-    data class SearchResults(val requestId: String, val songs: List<Song>, val error: String? = null) : HostToClient()
+    data class SearchResults(
+        val requestId: String,
+        val songs: List<Song>,
+        val error: String? = null,
+        /**
+         * True when the host's own YouTube keys answered this query — the normal case for
+         * a master guest, who deliberately borrows the host's quota instead of spending
+         * their own. False only if a future host proxies someone else's keys.
+         */
+        val searchedByHost: Boolean = true,
+        /** How many keys the host rotated through, so the guest UI can say "3 keys". */
+        val hostKeyCount: Int = 0,
+    ) : HostToClient()
     @Serializable
     data class Error(val message: String) : HostToClient()
     @Serializable
@@ -191,4 +219,14 @@ sealed class HostToClient {
     /** Someone (possibly this guest) now holds or released the host PIN. */
     @Serializable
     data class MasterChanged(val guestId: String?, val guestName: String?) : HostToClient()
+
+    /**
+     * The master (or the host) removed this guest.
+     *
+     * Sent immediately before the socket closes, so the removed phone can show "you were
+     * removed" and *stop reconnecting* — a plain disconnect looks like a Wi-Fi glitch and
+     * the client would fight to rejoin a room it is no longer welcome in.
+     */
+    @Serializable
+    data class Removed(val reason: String) : HostToClient()
 }

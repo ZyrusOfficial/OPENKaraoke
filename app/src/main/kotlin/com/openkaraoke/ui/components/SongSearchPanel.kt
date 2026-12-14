@@ -67,6 +67,8 @@ fun SongSearchPanel(
     hasYouTubeApiKey: Boolean,
     onSearch: (String) -> Unit,
     onAddSong: (Song) -> Unit,
+    /** Where the search runs ("with the host's keys", "with this phone's keys"), or blank. */
+    helperNote: String = "",
     modifier: Modifier = Modifier,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
@@ -116,6 +118,15 @@ fun SongSearchPanel(
                 enabled = query.isNotBlank(),
                 loading = isSearching,
                 modifier = Modifier.weight(1f)
+            )
+        }
+
+        if (helperNote.isNotBlank()) {
+            Spacer(Modifier.height(Space.xs))
+            Text(
+                text = helperNote,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 

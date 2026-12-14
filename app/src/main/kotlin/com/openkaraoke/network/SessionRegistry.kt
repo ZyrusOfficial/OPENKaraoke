@@ -81,6 +81,9 @@ class SessionRegistry {
         byClient[clientId] = current.copy(sampleRate = sampleRate.coerceIn(8_000, 48_000))
     }
 
+    /** The socket currently bound to [guestId], if that guest is connected. */
+    fun clientIdForGuest(guestId: String): String? = clientsByGuest[guestId]
+
     /** Removes a socket. Returns the guestId it was holding, if any. */
     fun unbind(clientId: String): String? {
         val session = byClient.remove(clientId) ?: return null

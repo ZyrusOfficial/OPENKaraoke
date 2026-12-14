@@ -49,6 +49,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -124,6 +125,13 @@ fun GuestPhoneScreen(
     linkRttMs: Long = 0,
     hasMasterControl: Boolean = false,
     masterMessage: String? = null,
+    /** Where the last search actually ran; empty hides the note. */
+    searchRouteNote: String = "",
+    /** Master preference: spend this phone's own keys instead of the host's. */
+    masterUsesOwnKeys: Boolean = false,
+    onToggleMasterUsesOwnKeys: (Boolean) -> Unit = {},
+    /** Master-only: remove a guest from the room. */
+    onKickGuest: (guestId: String, name: String) -> Unit = { _, _ -> },
     onRequestNext: () -> Unit = {},
     onSearchSongs: (String) -> Unit = {},
     onAddSong: (Song) -> Unit = {},
@@ -202,9 +210,13 @@ fun GuestPhoneScreen(
                             results = searchResults,
                             isSearching = isSearching,
                             errorMessage = searchError,
-                            hasYouTubeApiKey = roomState.hasYouTubeApiKey,
+                            // A master borrows the host's keys, so *the host's* key state
+                            // is what matters; a guest with no master control and no key
+                            // can still paste a link.
+                            hasYouTubeApiKey = roomState.hasYouTubeApiKey || masterUsesOwnKeys,
                             onSearch = onSearchSongs,
                             onAddSong = onAddSong,
+                            helperNote = searchRouteNote,
                             modifier = Modifier.padding(horizontal = Space.lg, vertical = Space.md)
                         )
 
@@ -227,11 +239,14 @@ fun GuestPhoneScreen(
                             fallbackHostAddress = hostAddress,
                             hasMasterControl = hasMasterControl,
                             linkRttMs = linkRttMs,
+                            masterUsesOwnKeys = masterUsesOwnKeys,
+                            onToggleMasterUsesOwnKeys = onToggleMasterUsesOwnKeys,
                             onRequestNext = onRequestNext,
                             onPlayPause = onPlayPause,
                             onSkip = onSkip,
                             onVolumeChanged = onVolumeChanged,
                             onOpenMasterControl = onOpenMasterControl,
+                            onKickGuest = onKickGuest,
                             onLeaveRoom = onLeaveRoom
                         )
                     }
@@ -599,11 +614,14 @@ private fun RoomTab(
     fallbackHostAddress: String,
     hasMasterControl: Boolean,
     linkRttMs: Long,
+    masterUsesOwnKeys: Boolean,
+    onToggleMasterUsesOwnKeys: (Boolean) -> Unit,
     onRequestNext: () -> Unit,
     onPlayPause: () -> Unit,
     onSkip: () -> Unit,
     onVolumeChanged: (Float) -> Unit,
     onOpenMasterControl: () -> Unit,
+    onKickGuest: (guestId: String, name: String) -> Unit,
     onLeaveRoom: () -> Unit,
 ) {
     val hostAddress = roomState.hostIp.ifBlank { fallbackHostAddress.fallbackHost() }
@@ -754,6 +772,102 @@ private fun RoomTab(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+            }
+        }
+
+        /* ---------------------------------------------------------------- members */
+        item(key = "members-label") {
+            SectionLabel("In the room · ${roomState.guestCount}")
+        }
+
+        item(key = "members") {
+            Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                roomState.guests.forEach { guest ->
+                    val isSelf = guest.name == guestName
+                    val isMasterGuest = roomState.masterGuestId == guest.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (guest.isMicOn) {
+                            Icon(
+                                imageVector = Icons.Default.Mic,
+                                contentDescription = "Microphone live",
+                                tint = StagePalette.Emerald,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(Space.xs))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isSelf) "${guest.name} (you)" else guest.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (isMasterGuest) {
+                                Text(
+                                    text = "Has master control",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        /*
+                         * The remove button exists only for the master, and never for
+                         * yourself. Stopping short of that is deliberate: this is the one
+                         * destructive control in the app, and a guest seeing a disabled
+                         * "remove" next to every name would read as a threat.
+                         */
+                        if (hasMasterControl && !isSelf && !isMasterGuest) {
+                            TextButton(
+                                onClick = { onKickGuest(guest.id, guest.name) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text(
+                                    text = "Remove",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /* --------------------------------------------- master's own search preference */
+        if (hasMasterControl) {
+            item(key = "master-keys") {
+                Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
+                    Column(modifier = Modifier.padding(Space.lg)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Use my own YouTube keys",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (masterUsesOwnKeys) {
+                                        "Searches run on this phone. Needs a key saved in Settings."
+                                    } else {
+                                        "Searches run on the host's keys — nothing spent from yours."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = masterUsesOwnKeys,
+                                onCheckedChange = onToggleMasterUsesOwnKeys
+                            )
+                        }
                     }
                 }
             }
