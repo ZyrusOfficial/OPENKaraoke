@@ -102,3 +102,44 @@ the dongle then ignores can still be driven from the phone-rendered stage.
   mirrored, disabling hardware overlays in Developer options is a quick test.
 * Screen-off mirroring requires the vendor app's own "screen off" feature; the app
   keeps the screen on with `FLAG_KEEP_SCREEN_ON`.
+
+## 6. On-stage UI: fullscreen video, corner QR, floating controls
+
+The stage is designed so the song is the screen.
+
+| Element | When it is on screen | Where |
+| --- | --- | --- |
+| Video | whenever a song is playing | full bleed, no chrome, no letterbox |
+| Join QR | whenever the host leaves it on | small rounded badge, bottom-right |
+| Now-playing / up-next strip | lobby, playback failure, or host enables it | lower third, faded |
+| Controls | only after a tap, then 4 s idle | small floating pop, bottom-left |
+
+* **The QR toggle now really hides the QR.** It used to be overridden by an
+  "always show while there are no guests" rule in three places, which made the
+  button look broken in an empty room. Hiding it hides the badge on the TV, the
+  invite card in the console, and the preview.
+* **The now-playing strip has its own switch** ("Now-playing bar on TV") so you
+  can hide the bar and keep the QR, or the reverse. They are separate fields in
+  `RoomState` (`qrVisible`, `showStatus`).
+* **Controls are not part of the picture.** They are drawn by the host phone
+  layer, not the stage, so they never get baked into what the TV shows for more
+  than a few seconds.
+
+## 7. When the TV stretches the picture ("Stretch fix for this TV")
+
+Most dongles and most TVs take whatever the phone sends and force it to 16:9. On
+a 2340x1080 (19.5:9) phone that makes everything about 22% too wide.
+
+Turn on **Stretch fix for this TV** in the host console (it is remembered per
+device) and the mirrored stage stops trying to look correct on the phone:
+
+* the stage is laid out at `screenHeight * 16 / 9` px wide and at the screen's
+  full height, then drawn across the phone's real width;
+* the phone therefore shows a horizontally squashed picture — expected;
+* the dongle/TV stretches it back, landing on correct 16:9 geometry at the
+  panel's real resolution, with no black bars anywhere.
+
+The math lives in `mirrorStageWidthPx()` (`ui/tv/StageGeometry.kt`) and is
+unit-tested against a 2340x1080 panel. Leave the switch off if your TV shows the
+picture with black side bars (it is respecting the aspect ratio) — in that case
+the normal 16:9 stage is already correct.
