@@ -5,6 +5,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -77,7 +79,9 @@ class EdgeTransport(
     }
 
     private suspend fun writeLoop() {
-        while (isActive && !closed) {
+        // `isActive` is a CoroutineScope property; inside a suspend function the receiver
+        // is the enclosing class, not the coroutine, so read the job instead.
+        while (currentCoroutineContext().isActive && !closed) {
             // Control first: a join or a skip must never sit behind a burst of audio.
             val controlFrame = control.tryReceive().getOrNull()
             if (controlFrame != null) {
