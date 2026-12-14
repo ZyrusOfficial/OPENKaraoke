@@ -143,9 +143,15 @@ sealed class ClientToHost {
     @Serializable
     data class RequestMaster(val pin: String) : ClientToHost()
 
-    /** Hands master control back voluntarily. */
+    /**
+     * Hands master control back voluntarily.
+     *
+     * Carries the sender's id only because kotlinx.serialization refuses an @Serializable
+     * object with no constructor parameters; the host still derives identity from the
+     * socket and ignores this field.
+     */
     @Serializable
-    data class ReleaseMaster : ClientToHost()
+    data class ReleaseMaster(val guestId: String = "") : ClientToHost()
 }
 
 @Serializable

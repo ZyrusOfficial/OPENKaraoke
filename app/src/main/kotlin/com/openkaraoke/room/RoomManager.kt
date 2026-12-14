@@ -280,8 +280,11 @@ class RoomManager(
      * the UI can show who has it.
      */
     fun setMasterGuest(guestId: String?): RoomState = synchronized(lock) {
-        val resolved = guestId?.takeIf { id -> guests.any { it.id == id } }
-        updateState { copy(masterGuestId = resolved) }
+        updateState {
+            // Resolved against the live guest list: a stale id must never leave a badge
+            // pointing at somebody who already left.
+            copy(masterGuestId = guestId?.takeIf { id -> guests.any { guest -> guest.id == id } })
+        }
     }
 
     fun toggleQrVisible(): RoomState = synchronized(lock) {

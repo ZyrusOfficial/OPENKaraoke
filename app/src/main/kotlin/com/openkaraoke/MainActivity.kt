@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
@@ -470,7 +471,7 @@ class MainActivity : ComponentActivity() {
                                     guestClient?.send(ClientToHost.RequestMaster(pin))
                                 },
                                 onReleaseMaster = {
-                                    guestClient?.send(ClientToHost.ReleaseMaster())
+                                    guestClient?.send(ClientToHost.ReleaseMaster(guestId))
                                     hasMasterControl = false
                                     masterMessage = null
                                     showMasterSheet = false
@@ -726,7 +727,7 @@ class MainActivity : ComponentActivity() {
                     broadcastState(updated)
                 }
                 if (lostMaster) {
-                    server.broadcast(HostToClient.MasterChanged(null, null))
+                    hostServer?.broadcast(HostToClient.MasterChanged(null, null))
                 }
             }
         )
