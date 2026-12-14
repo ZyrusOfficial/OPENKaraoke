@@ -125,6 +125,23 @@ jobs:
             gh release create "$TAG" --target "${GITHUB_SHA}" \
               --title "Latest debug build" \
               --notes "Automatically built debug APK from ${{ github.sha }}."
+          # The notes used to be written only when the release was *created*, so the
+          # "built from <commit>" line froze at whichever commit created it and was three
+          # commits stale. Restate it on every build, from a file so no YAML indentation
+          # leaks into the markdown.
+          PACKAGE=$("$BT/aapt2" dump badging "$APK" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+          VERSION=$("$BT/aapt2" dump badging "$APK" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
+          SIZE=$(stat -c%s "$APK")
+          {
+            echo "Automatically built debug APK from ${GITHUB_SHA}."
+            echo ""
+            echo '```'
+            echo "package:    $PACKAGE"
+            echo "versionCode: $VERSION"
+            echo "bytes:      $SIZE"
+            echo '```'
+          } > /tmp/release-notes.md
+          gh release edit "$TAG" --notes-file /tmp/release-notes.md
           gh release upload "$TAG" "$APK#app-debug.apk" --clobber
           {
             echo "APK published to release \`$TAG\` for commit ${GITHUB_SHA}."
