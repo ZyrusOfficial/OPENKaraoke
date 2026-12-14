@@ -15,7 +15,6 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.NetworkInterface
 import java.net.SocketException
 
 /**
@@ -52,6 +51,17 @@ class RoomDiscovery {
 
     @Volatile
     var isListening: Boolean = false
+        private set
+
+    /**
+     * Why listening could not start, or null.
+     *
+     * The listener used to give up silently when UDP 8087 was already taken, which left the
+     * lobby saying "Scanning" forever with nothing to see. That is indistinguishable from a
+     * router that blocks broadcast, and both look like the app being broken.
+     */
+    @Volatile
+    var listenError: String? = null
         private set
 
     /** Starts announcing [roomId] on the LAN every [BEACON_INTERVAL_MS]. */
@@ -114,11 +124,15 @@ class RoomDiscovery {
                     soTimeout = SOCKET_TIMEOUT_MS
                 }
             } catch (_: SocketException) {
-                // Port busy (another instance or another app): give up quietly.
+                // Port busy (another instance, or another app on 8087). Not fatal: the QR
+                // code and the manual address still work, so this is a warning, not an error.
+                listenError = "Room scanning is unavailable (UDP ${DiscoveryBroadcast.PORT} is in use). " +
+                    "Scan the QR code on the TV instead."
                 isListening = false
                 return@launch
             }
             socket = sock
+            listenError = null
             isListening = true
             val buffer = ByteArray(1024)
             try {
@@ -157,6 +171,7 @@ class RoomDiscovery {
         runCatching { socket?.close() }
         socket = null
         isListening = false
+        listenError = null
         heard.clear()
         _rooms.value = emptyList()
     }

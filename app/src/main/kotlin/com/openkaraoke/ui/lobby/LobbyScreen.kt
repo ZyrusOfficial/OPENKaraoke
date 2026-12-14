@@ -80,6 +80,7 @@ import com.openkaraoke.ui.theme.StagePalette
 import com.openkaraoke.ui.theme.contentMaxWidth
 import com.openkaraoke.ui.theme.LocalWindowWidth
 import com.openkaraoke.ui.theme.WindowWidth
+import com.openkaraoke.youtube.ApiKeyPool
 
 /**
  * The front door, redesigned.
@@ -103,6 +104,8 @@ fun LobbyScreen(
     initialGuestName: String,
     initialHostAddress: String,
     apiKeys: List<String>,
+    /** Live state of each key (ready / out of quota / rejected). */
+    apiKeyStatuses: List<ApiKeyPool.KeyStatus> = emptyList(),
     isConnecting: Boolean,
     connectionError: String?,
     /** Set when the host or master removed this phone from a room. */
@@ -112,6 +115,8 @@ fun LobbyScreen(
     nearbyRooms: List<DiscoveryPacket.Announcement>,
     hasPin: Boolean,
     discoveryListening: Boolean,
+    /** Non-null when room scanning could not start (e.g. UDP port taken). */
+    discoveryError: String? = null,
     onSaveApiKeys: (List<String>) -> Unit,
     onStartHost: (hostName: String) -> Unit,
     onScanQrJoin: (guestName: String) -> Unit,
@@ -168,6 +173,7 @@ fun LobbyScreen(
                     isConnecting = isConnecting,
                     nearbyRooms = nearbyRooms,
                     discoveryListening = discoveryListening,
+                    discoveryError = discoveryError,
                     onScanQr = { onScanQrJoin(displayName.trim().ifBlank { "Guest" }) },
                     onJoinManual = { onManualJoin(displayName.trim().ifBlank { "Guest" }, hostInput) },
                     onJoinNearby = onJoinNearby
@@ -230,6 +236,7 @@ fun LobbyScreen(
     if (showSettings) {
         ApiKeysDialog(
             initialKeys = apiKeys,
+            keyStatuses = apiKeyStatuses,
             onDismiss = { showSettings = false },
             onSave = { keys ->
                 onSaveApiKeys(keys)
@@ -455,6 +462,7 @@ private fun JoinPanel(
     isConnecting: Boolean,
     nearbyRooms: List<DiscoveryPacket.Announcement>,
     discoveryListening: Boolean,
+    discoveryError: String?,
     onScanQr: () -> Unit,
     onJoinManual: () -> Unit,
     onJoinNearby: (DiscoveryPacket.Announcement) -> Unit,
@@ -471,8 +479,12 @@ private fun JoinPanel(
 
         if (nearbyRooms.isEmpty()) {
             EmptyState(
-                title = if (discoveryListening) "No rooms announcing yet" else "Room scanning is off",
-                body = "Ask the host to open the stage — the room shows up here within a few " +
+                title = when {
+                    discoveryError != null -> "Room scanning is unavailable"
+                    discoveryListening -> "No rooms announcing yet"
+                    else -> "Room scanning is off"
+                },
+                body = discoveryError ?: "Ask the host to open the stage — the room shows up here within a few " +
                     "seconds. You can also scan the QR code on the TV.",
                 icon = {
                     Icon(
@@ -601,6 +613,8 @@ private fun FooterNote() {
 @Composable
 private fun ApiKeysDialog(
     initialKeys: List<String>,
+    /** Quota/park state per key, so a dead key is visible instead of mysterious. */
+    keyStatuses: List<ApiKeyPool.KeyStatus> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (List<String>) -> Unit,
 ) {
@@ -633,13 +647,29 @@ private fun ApiKeysDialog(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "${index + 1}. " + if (index in reveal) key else maskKey(key),
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${index + 1}. " + if (index in reveal) key else maskKey(key),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                /* The pool already knows when a key is exhausted or
+                                   invalid; hiding that made a working key look identical
+                                   to a dead one in this exact dialog. */
+                                keyStatuses.getOrNull(index)?.let { status ->
+                                    val (label, colour) = when (status.state) {
+                                        ApiKeyPool.State.HEALTHY -> "ready" to MaterialTheme.colorScheme.onSurfaceVariant
+                                        ApiKeyPool.State.EXHAUSTED -> "out of quota — parked" to StagePalette.Amber
+                                        ApiKeyPool.State.INVALID -> "rejected by Google — check it" to MaterialTheme.colorScheme.error
+                                    }
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colour
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = {
                                     reveal = if (index in reveal) reveal - index else reveal + index

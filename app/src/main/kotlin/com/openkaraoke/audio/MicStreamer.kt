@@ -70,6 +70,12 @@ class MicStreamer(
 
     @Volatile
     private var isRecording = false
+
+    /** Guards against two concurrent [start] calls opening two AudioRecords. */
+    private val startLock = Any()
+
+    @Volatile
+    private var starting = false
     private var recordThread: Thread? = null
 
     var onAudioFrame: ((ByteArray) -> Unit)? = null
@@ -81,6 +87,9 @@ class MicStreamer(
 
     fun isActive(): Boolean = isRecording
 
+    /** True while a [start] call is between its guard and a successful open. */
+    fun isStarting(): Boolean = starting
+
     /** Current negotiated sample rate (the host must play back at the same one). */
     fun currentSampleRate(): Int = capture?.sampleRate ?: sampleRate
 
@@ -90,8 +99,27 @@ class MicStreamer(
      * @param context used for [AudioManager]; optional so the class stays testable.
      */
     fun start(context: Context? = null): Boolean {
-        if (isRecording) return true
+        /*
+         * The guard has to be atomic. `isRecording` only becomes true inside startReading,
+         * *after* a successful AudioRecord open, so two fast taps (or the permission
+         * callback racing a manual tap) could both pass an `if (isRecording) return true`
+         * check and open two AudioRecords on the same device. The second open usually
+         * fails, but when it succeeds the mic is captured twice and the guest is heard
+         * twice — a doubling effect that looks exactly like an echo-cancellation bug.
+         */
+        synchronized(startLock) {
+            if (isRecording) return true
+            if (starting) return false
+            starting = true
+        }
+        try {
+            return startLocked(context)
+        } finally {
+            synchronized(startLock) { starting = false }
+        }
+    }
 
+    private fun startLocked(context: Context?): Boolean {
         for (rate in sampleRateCandidates) {
             val attempt = open(rate, context)
             if (attempt != null) {

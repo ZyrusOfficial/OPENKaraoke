@@ -50,8 +50,8 @@ Compose state, sockets, audio and file permissions. Everything below is judged i
 | `performGuestSearch` | OK | New: routes through `MasterSearchPolicy`, with a local-failure fallback to the host. The fallback is the subtle part and it is right. |
 | `hostSearch` | OK | Small, single-purpose. |
 | `toggleGuestMic` | OK | Refuses to open the mic while the host has muted the room. |
-| `enableMicStreaming` | OK\* | Requests permission, opens the source, starts capture. **Risk:** the permission callback re-enters `enableMicStreaming`, so a double tap can race two `start()` calls; `MicStreamer.start` is guarded by `isActive` but the guard is not atomic. |
-| `hasHeadphonesOrBluetooth` | OK\* | Best-effort `AudioManager` query. **GAP (honest):** it cannot detect wired headphones on most modern devices, so the "you need headphones" warning is a heuristic presented as a fact. |
+| `enableMicStreaming` | OK | Requests permission, opens the source, starts capture. The double-tap race is closed: `MicStreamer.start` now takes a lock and sets a `starting` flag before the first `AudioRecord` open (the old `isActive` guard could not see an in-flight start, and two opens on the same device sound exactly like broken echo cancellation). A rejected concurrent call no longer overwrites `micError`. |
+| `hasHeadphonesOrBluetooth` | OK | Now asks `getDevices(GET_DEVICES_OUTPUTS)` first, which sees USB-C, dongle, BLE and hearing-aid outputs that the deprecated `isWiredHeadsetOn` never reports, and only then falls back to the deprecated flags. The result still only drives a warning, never a block — "unknown" is a legitimate answer and a false "you need headphones" is worse than the echo it prevents. |
 | `disableMicStreaming` | OK | Stops capture and releases effects; `notifyHost` distinguishes "user left" from "socket died". |
 | `clearSearchState` | OK | Resets request id too, so a late `SearchResults` for an old query is ignored. |
 | `parseHostAddress` (companion) | OK | Delegates to the tested parser. |
@@ -121,7 +121,7 @@ code is a thin shell around it.
 | `onSocketGone` | OK | Same bookkeeping on the passive path. |
 | `recordRtt` / `rttMs` | **DEAD** | Both unused: the host never measures or displays another guest's latency. Wire it or delete it. |
 | `stop` | OK | Cancels jobs, closes sockets, clears master. Order is safe. |
-| `getHostIpAddress` | OK\* | Interface priority (wlan → ap → eth) is right for a hotspot. **GAP:** it can still pick a `wlan0` that is associated but has no route when a hotspot is also up — the priority order is a heuristic, not a route lookup. |
+| `getHostIpAddress` | OK\* | Interface priority (wlan → ap → eth) is right for a hotspot. **Remaining GAP, accepted:** it can still pick a `wlan0` that is associated but has no route when a hotspot is also up. Fixing it properly means a reachability probe per interface, which would cost seconds on every room start; the QR/address is shown to the user and a wrong one is visible immediately, so the trade is deliberate. |
 | `GuestClient.connect` / `connectLoop` | OK | Loop exits on `shouldReconnect` **and** on `leaveForGood`, which is the new removal-safe path. |
 | `tryConnect` | OK | Join carries the protocol version; ping loop starts only after a successful join. |
 | `readLoop` | OK | Pong is handled before the callback, so RTT never reaches the UI thread. |
@@ -131,7 +131,7 @@ code is a thin shell around it.
 | `stopReconnecting` | **DEAD** | Added this round but the `Removed` path uses `leaveForGood` instead. Delete or use. |
 | `closeQuietly` | OK | Cancels ping, closes transport and socket, null-safe. |
 | `SessionRegistry.*` | OK | The identity model: socket is the identity, `guestId` is a claim proved once. `clientIdForGuest` is the new reverse lookup for kicking. Correct and tested. |
-| `RoomDiscovery.*` | OK\* | The beacon is right and the format is tested. **GAP:** `startListening` silently gives up if UDP 8087 is taken — correct behaviour, but the lobby then says "scanning" forever with no way to tell it failed. |
+| `RoomDiscovery.*` | OK | The beacon is right and the format is tested. `startListening` still gives up when UDP 8087 is taken, but it now records `listenError` and the lobby's empty state says "Room scanning is unavailable — UDP 8087 is in use, scan the QR code instead" rather than claiming to scan forever. |
 | `DiscoveryPacket.*` | OK | Strict total parser; separator sanitised; no secret on the wire. |
 | `LinkDiagnostics.*` | OK\* | Excellent advice copy. **Honest limit:** a /24 comparison is an assumption — a /16 home network (some ISPs) makes two genuinely-reachable phones look like a mismatch. It warns rather than blocks, so the cost is a misleading message, not a broken feature. |
 | `ReconnectPolicy.*` | OK | Jittered, capped, tested incl. absurd attempt numbers. |
@@ -174,7 +174,7 @@ instead of implying more than it delivers.
 | --- | --- | --- |
 | Every mutator (`addSong`, `skipOrNext`, `setVolume`, …) | OK | `synchronized(lock)` + `MutableStateFlow` is the right pattern: one writer, snapshot readers. |
 | `updateState` (private inline) | OK | Stamps `updatedAt` in one place, so no mutator can forget. |
-| `skipOrNext` | OK\* | Correctly refuses to invent a song. **GAP:** it does not distinguish "user pressed Skip" from "video ended", so the host cannot tell a human action from an automatic advance in the UI or logs. |
+| `skipOrNext` | OK | Correctly refuses to invent a song, and now records *why* it advanced: `lastAdvance` is `ADVANCE_SKIPPED` for a human Skip and `ADVANCE_SONG_ENDED` for a video that ran out. `MainActivity.noteAdvance` logs it, so "why did that song stop?" is answerable. |
 | `removeSong` / `moveSong` | OK | Reindexes positions after every edit, so positions never drift. |
 | `moveSongUp` | OK | Clamps at 0. |
 | `joinGuest` vs `reconnectGuest` | OK\* | Two functions that both insert a guest; `joinGuest` is only reachable via the legacy path. Slight duplication, no bug. |
@@ -193,14 +193,14 @@ Judged on: does it render the state honestly, and can a user in a dark room hit 
 
 | Group | Verdict | Critique |
 | --- | --- | --- |
-| `Common.kt` (10) | OK | The shared primitives earn their place: `StatusPill` always pairs colour with a word, `PrimaryAction` enforces 52 dp, `ListSkeleton` replaces spinners, `ErrorState` always offers a retry. `MonoValue` is **DEAD** — the `DetailRow(mono = true)` path replaced it. |
-| `HostPhoneScreen` + `HostPanels` (12) | OK\* | Music-first ordering is a genuine improvement. **GAP:** `RoomSettingsPanel` is a single 170-line composable with nine toggles; it will be the first thing to rot. |
-| `GuestPhoneScreen` (10) | OK\* | Adaptive bottom bar/rail is correct per the size-class guidance. **GAP:** `RoomTab` is now ~360 lines and holds the members list, kick buttons, key toggle, transport, queue and connection details. It needs splitting. |
+| `Common.kt` (9) | OK | The shared primitives earn their place: `StatusPill` always pairs colour with a word, `PrimaryAction` enforces 52 dp, `ListSkeleton` replaces spinners, `ErrorState` always offers a retry. `MonoValue` was **DEAD** (`DetailRow(mono = true)` replaced it) and is deleted. |
+| `HostPhoneScreen` + `HostPanels` (16) | OK | Music-first ordering is a genuine improvement. The nine-toggle `RoomSettingsPanel` is now four grouped panels — `StageOutputSettings`, `PictureSettings`, `GuestAudioSettings`, `MasterControlSettings` — split by *what the setting changes* rather than by row count, so the guest-mic row can depend on guests existing without dragging the TV rows into that condition. |
+| `GuestPhoneScreen` (16) | OK | Adaptive bottom bar/rail is correct per the size-class guidance. `RoomTab` is now a 100-line layout over four extracted panels (`NowPlayingCard`, `GuestRoomControls`, `MembersList`, plus `MasterKeyPreference`, `QueueRow`, `InvitePanel`, `ConnectionPanel`), each answering one question. |
 | `LobbyScreen` (11) | OK | Mode switch is a proper `selectableGroup` (radio semantics for TalkBack). Key dialog shows masked keys with per-key reveal. |
 | `PinScreens` (3) | OK | Onboarding asks for the PIN twice and says what it is for *before* asking. Master sheet ticks its own lockout countdown instead of showing a frozen "wait 60s". |
-| `Theme` / `Shapes` / `WindowSize` (12) | OK\* | `contentMaxWidth`, `gridSlot`, `listColumns`, `useRail`, `clampDimension` and `useSystemDark` are all **DEAD** — the design system was built wider than it is used. `gridSlot` in particular means the "adaptive grid" promised in the comments does not exist; `SongList` is a single `LazyColumn` at every width. |
+| `Theme` / `Shapes` / `WindowSize` (9) | OK\* | `gridSlot`, `listColumns`, `clampDimension` and `useSystemDark` were **DEAD** and are deleted. **`contentMaxWidth` and `useRail` are live** — the original dead sweep missed them; see the correction in the summary. The remaining OK\* stands: the "adaptive grid" that `gridSlot` implied never existed, and `SongList` is a single `LazyColumn` at every width because nothing needs columns yet. |
 | `TvScreen` / `LocalStageScreen` / `StageGeometry` (15) | OK | The 16:9 letterbox math is pure and tested. The corner QR is deliberately non-interactive. |
-| `YouTubePlayerView` (10) | OK\* | The escalation ladder (API → iframe → alternate video) is the most important resilience code in the app and it is right. **GAP:** it is a 570-line composable wrapping a WebView with JS callbacks — completely untestable without a device, and it is the code most likely to be broken by a YouTube change. |
+| `YouTubePlayerView` (10) | OK\* | The escalation ladder (API → iframe → alternate video) is the most important resilience code in the app and it is right. **The one GAP that is not fixed, and cannot be**: it is a 570-line composable wrapping a WebView with JS callbacks — untestable without a device, and the code most likely to be broken by a YouTube change. The *decision* half of the ladder was extracted into the pure, tested `YouTubeApi.keepPlayable`; the WebView half needs hardware. |
 | `SongSearchPanel` (3) | OK | Now reports where the search ran (`helperNote`) — the master-key quirk is visible rather than mysterious. |
 | `QrCode` / `RemoteThumbnail` (5) | OK | Thumbnail cache is a small LRU; `generateQrBitmap` handles a too-long payload by showing an error rather than crashing. |
 
@@ -229,11 +229,11 @@ Judged on: does it render the state honestly, and can a user in a dark room hit 
 ## Summary
 
 - **357 declarations.**
-- **19 independently confirmed dead**: `MonoValue`, `TvScreenPreview`, `useSystemDark`,
-  `contentMaxWidth`/`gridSlot`/`listColumns`/`useRail`/`clampDimension`,
-  `isEmbeddable`, `videoUrl`, `embedUrl`, `keyStatuses`, `recordRtt`, `rttMs`,
-  `droppedFrames`, `audioManagerModeForCapture`, `getSavedApiKey`, `saveApiKey`,
-  `stopReconnecting`, `String.fallbackHost`.
+- **19 candidates flagged dead by an automated sweep — 3 of them were wrong.** `contentMaxWidth`
+  (4 call sites), `useRail` (2) and `String.fallbackHost` (3) are all live; the sweep's
+  `\bname\b` count missed extension-function call sites and property reads in `Modifier`
+  chains. **Corrected: 16 are actually dead**, and five of those were load-bearing gaps rather
+  than tidy-up (below).
 - **Three dead functions are load-bearing gaps**, not tidy-up:
   `isEmbeddable` (wasted fallback per song), `keyStatuses` (settings cannot show quota),
   `recordRtt` (per-guest latency is measured and discarded).
@@ -243,3 +243,32 @@ Judged on: does it render the state honestly, and can a user in a dark room hit 
 - **The honest structural weakness** is `MainActivity`: 1,860 lines holding lifecycle,
   protocol handling and UI state. Every other layer was made testable; this one was not,
   and it is where the remaining bugs will live.
+
+---
+
+## Round 10 — what the audit found, and what was done about it
+
+Every finding above was treated as a bug to fix, not a paragraph to write. Status, in the
+order the findings appear:
+
+| Finding | Fix |
+| --- | --- |
+| 16 dead declarations | Deleted, after manually confirming each one (see the correction above — three of the original 19 were live). |
+| Next-request authority compared display names | `Song.requesterId` + `RoomManager.isCurrentSongRequester`. Ids only; a legacy song with no id is honoured only when its name matches exactly one guest. 8 new tests. |
+| No watchdog on the audio render loop | Non-blocking writes + frame deadline; a wedged track is released and rebuilt. `resets=` now appears in host diagnostics. |
+| `isEmbeddable` measured then discarded | `findFallbacks` pre-filters through it, so the TV is no longer handed videos known to be blocked. |
+| `keyStatuses` measured then discarded | The keys dialog shows ready / out of quota / rejected per key. |
+| `recordRtt` measured then discarded | Deleted — the guest-facing RTT already came from the link probe, so the map was a second, unused measurement. |
+| "Skip" and "song ended" indistinguishable | `RoomState.lastAdvance`, logged by `noteAdvance`. |
+| Mic start race | `MicStreamer.start` is now atomic; a rejected concurrent call no longer overwrites `micError`. |
+| `hasHeadphonesOrBluetooth` presented a heuristic as a fact | Asks the framework's output device list first (sees USB-C, BLE, hearing aids), deprecated flags only as a fallback. |
+| Discovery failure was silent | `RoomDiscovery.listenError` surfaces in the lobby's empty state. |
+| Two 170–360-line composables | Split into 4 and 7 panels respectively. |
+
+**Still open, deliberately:** `getHostIpAddress`'s interface-priority heuristic (a route probe
+costs seconds per room start) and `YouTubePlayerView`'s untestable WebView half (needs a
+device). Both are now marked as accepted trade-offs rather than gaps.
+
+The structural weakness in `MainActivity` is **not** fixed. It is still a 1,900-line Activity;
+splitting it is a multi-session refactor, and pretending a few extracted helpers solved it
+would be the same kind of false confidence this audit existed to catch.

@@ -3,7 +3,6 @@ package com.openkaraoke.audio
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioTrack
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -41,6 +40,7 @@ class AudioPlayer(private val context: Context) {
     private val tracks = HashMap<Int, AudioTrack>()
     private val queue = LinkedBlockingQueue<Frame>(MAX_QUEUED_FRAMES)
     private val dropped = AtomicInteger(0)
+    private val renderTimeoutCount = AtomicInteger(0)
 
     /** The gate that decides whether a guest frame is voice or bleed. */
     val echoGate = MicEchoGate()
@@ -141,20 +141,82 @@ class AudioPlayer(private val context: Context) {
         }
     }
 
+    /**
+     * Writes one frame to the track for its sample rate.
+     *
+     * `AudioTrack.write` is the one call in this class that can hang forever: if the output
+     * device floods (a Bluetooth headset that goes out of range and comes back, a USB DAC
+     * unplugged mid-frame) the write never returns, this thread stops draining the queue,
+     * and every guest is silently muted until the app restarts. Nothing upstream notices,
+     * because the queue simply grows.
+     *
+     * The fix is two-part:
+     *
+     *  - writes are [AudioTrack.WRITE_NON_BLOCKING], so control comes back even when the
+     *    device is not draining — a blocking write cannot be timed out from outside;
+     *  - a monotonic deadline bounds the whole frame. On timeout (or on a long stall) the
+     *    track is released and dropped, which forces [createTrack] to make a fresh one on
+     *    the next frame — the standard recovery for a wedged output.
+     */
     private fun render(frame: Frame) {
         val track = tracks.getOrPut(frame.sampleRate) { createTrack(frame.sampleRate) ?: return }
         lastGuestLevel = frame.level
+        val deadline = System.nanoTime() + RENDER_TIMEOUT_MS * 1_000_000
         var written = 0
+        var stalled = 0
         while (written < frame.pcm.size && isPlaying) {
-            val n = try {
-                track.write(frame.pcm, written, frame.pcm.size - written)
-            } catch (_: IllegalStateException) {
+            if (System.nanoTime() > deadline) {
+                dropTrack(frame.sampleRate)
                 return
             }
-            if (n <= 0) return
-            written += n
+            val n = try {
+                /*
+                 * NON_BLOCKING is what makes the deadline enforceable. A blocking write can
+                 * park indefinitely (a Bluetooth headset going out of range, a USB DAC
+                 * unplugged mid-frame) and then the check above is never reached, because
+                 * the thread is *inside* the call. Non-blocking returns 0 when the buffer is
+                 * full, so a stalled device costs a short nap instead of the thread.
+                 */
+                track.write(frame.pcm, written, frame.pcm.size - written, AudioTrack.WRITE_NON_BLOCKING)
+            } catch (_: IllegalStateException) {
+                dropTrack(frame.sampleRate)
+                return
+            }
+            when {
+                n < 0 -> {
+                    // Undefined/error result: this track is not going to recover.
+                    dropTrack(frame.sampleRate)
+                    return
+                }
+                n == 0 -> {
+                    stalled++
+                    if (stalled > MAX_STALLS) {
+                        dropTrack(frame.sampleRate)
+                        return
+                    }
+                    Thread.sleep(STALL_SLEEP_MS)
+                }
+                else -> {
+                    stalled = 0
+                    written += n
+                }
+            }
         }
     }
+
+    /**
+     * Discards the track for [sampleRate] so the next frame rebuilds it.
+     *
+     * Releasing is the recovery: a wedged output device cannot be revived by writing to it
+     * again, but a freshly created `AudioTrack` re-negotiates the route.
+     */
+    private fun dropTrack(sampleRate: Int) {
+        tracks.remove(sampleRate)?.let { runCatching { it.release() } }
+        renderTimeoutCount.incrementAndGet()
+    }
+
+    /** How many frames were abandoned because the output device wedged. Diagnostics only. */
+    fun renderTimeouts(): Int = renderTimeoutCount.get()
 
     private fun createTrack(sampleRate: Int): AudioTrack? {
         val minBuffer = AudioTrack.getMinBufferSize(
@@ -214,11 +276,21 @@ class AudioPlayer(private val context: Context) {
         private const val MAX_QUEUED_FRAMES = 6
 
         /**
+         * Longer than any legitimate write of one 21 ms frame (a healthy device drains in a
+         * few milliseconds) and short enough that a wedged output costs a beat, not a song.
+         */
+        private const val RENDER_TIMEOUT_MS = 400L
+
+        /** How many empty non-blocking writes in a row before the output is called wedged. */
+        private const val MAX_STALLS = 40
+
+        /** Sleep between empty writes — one frame is ~21 ms, so 2 ms is a light poll. */
+        private const val STALL_SLEEP_MS = 2L
+
+        /**
          * Which audio source to ask for. Kept here so the host and guest agree on the
          * rationale; the value itself is a plain int so callers stay testable.
          */
         const val RECOMMENDED_SAMPLE_RATE = 48_000
-
-        fun audioManagerModeForCapture(): Int = AudioManager.MODE_IN_COMMUNICATION
     }
 }

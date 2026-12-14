@@ -214,7 +214,8 @@ class YouTubeApi(private val pool: ApiKeyPool = ApiKeyPool()) {
             }
             if (candidates.size >= 3) break
         }
-        return candidates.take(3)
+        // Ask the API which of these may actually be embedded before the TV tries them.
+        return filterEmbeddable(candidates).take(3)
     }
 
     /**
@@ -224,22 +225,42 @@ class YouTubeApi(private val pool: ApiKeyPool = ApiKeyPool()) {
      */
     suspend fun isEmbeddable(videoId: String): Boolean? {
         if (!hasKey() || videoId.isBlank()) return null
-        val key = pool.ordered(System.currentTimeMillis()).firstOrNull() ?: return null
-        val url = "$baseUrl/videos".toHttpUrl().newBuilder()
-            .addQueryParameter("part", "status")
-            .addQueryParameter("id", videoId)
-            .addQueryParameter("key", key)
-            .build()
-        return withContext(Dispatchers.IO) {
-            runCatching {
-                client.newCall(Request.Builder().url(url).build()).execute().use { response ->
-                    if (!response.isSuccessful) return@use null
-                    val root = JSONObject(response.body?.string() ?: "{}")
-                    val item = root.optJSONArray("items")?.optJSONObject(0) ?: return@use null
-                    item.optJSONObject("status")?.optBoolean("embeddable", true)
-                }
-            }.getOrNull()
-        }
+        // A `videos` lookup costs 1 unit against a 100-unit search, so pre-checking three
+        // fallback candidates is cheap next to the round trip + WebView load a dead video
+        // would otherwise burn on the TV.
+        val body = runCatching {
+            executeWithKeyRotation { key ->
+                "$baseUrl/videos".toHttpUrl().newBuilder()
+                    .addQueryParameter("part", "status")
+                    .addQueryParameter("id", videoId)
+                    .addQueryParameter("key", key)
+                    .build()
+            }
+        }.getOrNull() ?: return null
+        return runCatching {
+            val root = JSONObject(body)
+            val item = root.optJSONArray("items")?.optJSONObject(0) ?: return null
+            item.optJSONObject("status")?.optBoolean("embeddable", true)
+        }.getOrNull()
+    }
+
+    /**
+     * Filters [candidates] down to the ones YouTube says may be embedded, worst-case
+     * falling back to "unknown means keep".
+     *
+     * This is the function that was missing: the ladder used to hand candidates to the TV
+     * one at a time and discover each blocked one by *failing*, which cost a video load
+     * (and several seconds of a silent party) per rejection. Checking first turns that into
+     * a 1-unit API call per candidate.
+     *
+     * If every candidate is blocked, the original list is returned untouched — the caller
+     * still learns the truth from the player, and a stale "not embeddable" from the API can
+     * never leave the queue with nothing to try.
+     */
+    suspend fun filterEmbeddable(candidates: List<YouTubeVideo>): List<YouTubeVideo> {
+        if (candidates.isEmpty() || !hasKey()) return candidates
+        val verdicts = candidates.associate { it.videoId to isEmbeddable(it.videoId) }
+        return keepPlayable(candidates, verdicts)
     }
 
     private fun normaliseTitle(title: String): String =
@@ -248,10 +269,26 @@ class YouTubeApi(private val pool: ApiKeyPool = ApiKeyPool()) {
             .replace(Regex("\\s+"), " ")
             .trim()
 
-    fun videoUrl(videoId: String): String = "https://www.youtube.com/watch?v=$videoId"
-    fun embedUrl(videoId: String): String = "https://www.youtube.com/embed/$videoId?enablejsapi=1&origin=*"
-
     companion object {
+        /**
+         * The decision half of [filterEmbeddable], kept pure so it can be tested.
+         *
+         * Two rules, both deliberate:
+         *  - `true` or `null` keeps the candidate. A lookup that failed, timed out or ran
+         *    out of quota is *not* evidence the video is blocked, and dropping a playable
+         *    song is worse than trying it.
+         *  - if nothing survives, the original list comes back. The TV player is the real
+         *    authority; a stale or wrong "not embeddable" must never empty the ladder.
+         */
+        fun keepPlayable(
+            candidates: List<YouTubeVideo>,
+            verdicts: Map<String, Boolean?>,
+        ): List<YouTubeVideo> {
+            if (candidates.isEmpty()) return candidates
+            val allowed = candidates.filter { video -> verdicts[video.videoId] != false }
+            return allowed.ifEmpty { candidates }
+        }
+
         /** Titles that are never a usable backing track, whatever the ranker says. */
         private val NOISE_TITLE = Regex(
             "\\b(reaction|review|tutorial|lesson|8d audio|nightcore|slowed|1 hour|10 hours)\\b",

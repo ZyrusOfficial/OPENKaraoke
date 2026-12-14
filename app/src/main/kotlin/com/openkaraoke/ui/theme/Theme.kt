@@ -1,7 +1,6 @@
 package com.openkaraoke.ui.theme
 
 import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -217,10 +216,6 @@ fun TvTheme(content: @Composable () -> Unit) {
         content = content
     )
 }
-
-/** True when the device is set to dark mode; kept for the light-scheme path. */
-@Composable
-fun useSystemDark(): Boolean = isSystemInDarkTheme()
 
 /** Spacing scale, in dp. Every screen uses these, never raw numbers. */
 object Space {

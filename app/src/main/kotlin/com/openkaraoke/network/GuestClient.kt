@@ -133,11 +133,6 @@ class GuestClient(
         }
     }
 
-    /** Called by the owner when the host says this guest was removed. */
-    fun stopReconnecting() {
-        shouldReconnect = false
-    }
-
     private suspend fun readLoop() {
         val t = transport ?: return
         val input = t.input()

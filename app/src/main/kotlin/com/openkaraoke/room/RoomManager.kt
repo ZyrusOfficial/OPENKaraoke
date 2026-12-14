@@ -108,9 +108,13 @@ class RoomManager(
         }
     }
 
-    fun addSong(song: Song, addedByName: String? = null): RoomState = synchronized(lock) {
-        val resolvedSong = if (!addedByName.isNullOrBlank()) {
-            song.withAddedBy(addedByName)
+    fun addSong(
+        song: Song,
+        addedByName: String? = null,
+        addedById: String? = null,
+    ): RoomState = synchronized(lock) {
+        val resolvedSong = if (!addedByName.isNullOrBlank() || addedById != null) {
+            song.withAddedBy(addedByName ?: song.addedBy ?: "Guest", addedById)
         } else {
             song
         }
@@ -158,6 +162,36 @@ class RoomManager(
         _state.value.guests.firstOrNull { it.id == guestId }?.name
     }
 
+    /** The id of the guest who queued the current song, when it is known. */
+    fun currentSongRequesterId(): String? = synchronized(lock) {
+        val name = _state.value.currentSong?.addedBy ?: return null
+        // Names are not unique, so this prefers the earliest match — the same guest the
+        // queue listed first. Callers that need exactness should compare [guestId] on the
+        // Song; this exists so the *authority* check can stop using names altogether.
+        _state.value.guests.firstOrNull { it.name == name }?.id
+    }
+
+    /**
+     * True when [guestId] is the guest who queued the current song.
+     *
+     * This used to be `guestNameFor(id) == currentSong.addedBy`, which is wrong the moment
+     * two people in the room are called Alex: either of them could then ask the host to
+     * skip the other's song. Authority is compared on ids only.
+     */
+    fun isCurrentSongRequester(guestId: String): Boolean = synchronized(lock) {
+        val song = _state.value.currentSong ?: return false
+        val requesterId = song.requesterId
+        if (requesterId != null) {
+            requesterId == guestId
+        } else {
+            // Older songs (or songs added by the host) carry only a name. Fall back to a
+            // single unambiguous match, and refuse when two guests share it.
+            val name = song.addedBy ?: return false
+            val matches = _state.value.guests.filter { it.name == name }
+            matches.size == 1 && matches.first().id == guestId
+        }
+    }
+
     fun removeSong(position: Int): RoomState = synchronized(lock) {
         updateState {
             val remaining = queue.filterNot { it.position == position }
@@ -201,7 +235,13 @@ class RoomManager(
         }
     }
 
-    fun skipOrNext(): RoomState = synchronized(lock) {
+    /**
+     * Promotes the next queued song.
+     *
+     * @param reason [RoomState.ADVANCE_SKIPPED] or [RoomState.ADVANCE_SONG_ENDED], so the
+     *   UI and the logs can tell a human skip from a video that simply finished.
+     */
+    fun skipOrNext(reason: String = RoomState.ADVANCE_SKIPPED): RoomState = synchronized(lock) {
         updateState {
             val next = queue.firstOrNull()?.song
             val rest = if (queue.isNotEmpty()) {
@@ -214,7 +254,8 @@ class RoomManager(
                 queue = rest,
                 isPlaying = next != null,
                 playbackFailed = false,
-                currentPositionMs = 0
+                currentPositionMs = 0,
+                lastAdvance = if (next == null) null else reason
             )
         }
     }

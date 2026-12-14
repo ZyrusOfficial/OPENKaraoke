@@ -6,7 +6,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlin.math.max
 
 /**
  * Window size classes, hand-rolled.
@@ -57,28 +56,7 @@ fun contentMaxWidth(widthClass: WindowWidth): Dp = when (widthClass) {
     WindowWidth.Large -> 920.dp
 }
 
-/**
- * How many columns a simple list can use. The queue uses this: one column on a phone,
- * two when there is room, never a four-across card grid of songs.
- */
-fun listColumns(widthClass: WindowWidth): Int = when (widthClass) {
-    WindowWidth.Compact -> 1
-    WindowWidth.Medium -> 1
-    WindowWidth.Expanded -> 2
-    WindowWidth.Large -> 2
-}
-
-/** Minimum slot for a grid of square-ish tiles (search results). */
-fun gridSlot(widthClass: WindowWidth): Dp = when (widthClass) {
-    WindowWidth.Compact -> 152.dp
-    WindowWidth.Medium -> 168.dp
-    WindowWidth.Expanded -> 184.dp
-    WindowWidth.Large -> 196.dp
-}
-
 /** True when a navigation rail / side sheet is better than a bottom bar. */
 fun useRail(widthClass: WindowWidth): Boolean =
     widthClass == WindowWidth.Expanded || widthClass == WindowWidth.Large
 
-/** Clamp helper used by the stage when it has to fit a video into odd phone panels. */
-fun clampDimension(value: Dp, min: Dp = 0.dp): Dp = max(value.value, min.value).dp

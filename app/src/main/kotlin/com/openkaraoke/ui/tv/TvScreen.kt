@@ -27,8 +27,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.openkaraoke.model.Guest
-import com.openkaraoke.model.QueueItem
 import com.openkaraoke.model.RoomState
 import com.openkaraoke.model.Song
 import com.openkaraoke.ui.components.QrBadge
@@ -408,26 +406,3 @@ private fun PlaybackFailedStage(song: Song, detail: String?) {
     }
 }
 
-@Composable
-fun TvScreenPreview() {
-    TvScreen(
-        roomState = RoomState(
-            roomId = "DEMO",
-            hostIp = "192.168.1.50",
-            guests = listOf(
-                Guest(id = "g1", name = "Alice", isMicOn = true),
-                Guest(id = "g2", name = "Bob")
-            ),
-            queue = listOf(
-                QueueItem(Song("j5-yKhDd64s", "Bohemian Rhapsody (Karaoke)", "QueenOfficial", "", "Bob"), 0),
-                QueueItem(Song("kffacxfA7G4", "Shape of You (Karaoke)", "Sing King", "", "Alice"), 1)
-            ),
-            currentSong = Song("dQw4w9WgXcQ", "Never Gonna Give You Up (Karaoke)", "RickAstleyVEVO", "", "Alice"),
-            isPlaying = true,
-            showStatus = true
-        ),
-        showQr = true,
-        enablePlayer = false,
-        forceStatusVisible = true
-    )
-}

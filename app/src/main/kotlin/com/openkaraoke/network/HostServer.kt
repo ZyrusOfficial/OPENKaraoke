@@ -87,9 +87,6 @@ class HostServer(
     var lastBindError: String? = null
         private set
 
-    /** Last round-trip probe per guest, milliseconds. Shown in diagnostics. */
-    private val lastRttMs = ConcurrentHashMap<String, Long>()
-
     /**
      * The socket currently allowed to use host transport controls, or null. Set by the
      * Activity when a guest proves the PIN; cleared on disconnect, room reset and when the
@@ -110,7 +107,6 @@ class HostServer(
     /** True when [clientId] is the guest holding master control. */
     fun isMaster(clientId: String): Boolean = masterClientId != null && masterClientId == clientId
 
-    fun rttMs(clientId: String): Long? = lastRttMs[clientId]
 
     private class Client(val id: String, val transport: EdgeTransport)
 
@@ -286,7 +282,6 @@ class HostServer(
     /** Closes one socket (used when a guest is kicked or superseded). */
     fun disconnect(clientId: String) {
         if (masterClientId == clientId) masterClientId = null
-        lastRttMs.remove(clientId)
         clients.remove(clientId)?.transport?.close("Removed")
         sessions.unbind(clientId)
         onClientDisconnected(clientId)
@@ -296,21 +291,14 @@ class HostServer(
     private fun onSocketGone(clientId: String) {
         if (clients.remove(clientId) != null) {
             if (masterClientId == clientId) masterClientId = null
-            lastRttMs.remove(clientId)
             sessions.unbind(clientId)
             onClientDisconnected(clientId)
         }
     }
 
-    /** Records the RTT measured by the Activity's probe, for diagnostics. */
-    fun recordRtt(clientId: String, rttMs: Long) {
-        lastRttMs[clientId] = rttMs
-    }
-
     fun stop() {
         isRunning = false
         masterClientId = null
-        lastRttMs.clear()
         heartbeatJob?.cancel()
         acceptJob?.cancel()
         clients.values.forEach { it.transport.close("Host ended the room") }

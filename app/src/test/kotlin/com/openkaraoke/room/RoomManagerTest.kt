@@ -1,5 +1,6 @@
 package com.openkaraoke.room
 
+import com.openkaraoke.model.RoomState
 import com.openkaraoke.model.Song
 import org.junit.Assert.*
 import org.junit.Test
@@ -90,3 +91,102 @@ class RoomManagerTest {
         assertEquals(0.45f, rm.setVolume(0.45f).volume, 0.001f)
     }
 }
+
+    // ---- next-request authority: identity, not display names -------------------------
+
+    @Test
+    fun `requester id wins over name when two guests share a name`() {
+        val rm = RoomManager(roomId = "ABCD")
+        rm.joinGuest(clientId = "c1", guestId = "g1", guestName = "Alex")
+        rm.joinGuest(clientId = "c2", guestId = "g2", guestName = "Alex")
+
+        rm.addSong(sampleSong("v1"), addedByName = "Alex", addedById = "g2")
+
+        assertFalse("g1 must not be able to skip g2's song", rm.isCurrentSongRequester("g1"))
+        assertTrue("g2 queued it, so g2 may skip it", rm.isCurrentSongRequester("g2"))
+    }
+
+    @Test
+    fun `legacy song without a requester id falls back to a unique name`() {
+        val rm = RoomManager(roomId = "ABCD")
+        rm.joinGuest(clientId = "c1", guestId = "g1", guestName = "Alex")
+        rm.joinGuest(clientId = "c2", guestId = "g2", guestName = "Blair")
+
+        // No addedById: this is how a song looks coming off an older saved queue.
+        rm.addSong(sampleSong("v1"), addedByName = "Alex")
+
+        assertTrue(rm.isCurrentSongRequester("g1"))
+        assertFalse(rm.isCurrentSongRequester("g2"))
+    }
+
+    @Test
+    fun `legacy song is refused when the name is ambiguous`() {
+        val rm = RoomManager(roomId = "ABCD")
+        rm.joinGuest(clientId = "c1", guestId = "g1", guestName = "Alex")
+        rm.joinGuest(clientId = "c2", guestId = "g2", guestName = "Alex")
+
+        rm.addSong(sampleSong("v1"), addedByName = "Alex")
+
+        // Ambiguous name with no id: refuse both rather than let two Alexes skip each other.
+        assertFalse(rm.isCurrentSongRequester("g1"))
+        assertFalse(rm.isCurrentSongRequester("g2"))
+    }
+
+    @Test
+    fun `host-added song with no guest requester cannot be skipped by a guest`() {
+        val rm = RoomManager(roomId = "ABCD")
+        rm.joinGuest(clientId = "c1", guestId = "g1", guestName = "Alex")
+
+        rm.addSong(sampleSong("v1"), addedByName = "Host")
+
+        assertFalse(rm.isCurrentSongRequester("g1"))
+        assertFalse(rm.isCurrentSongRequester("Host"))
+    }
+
+    @Test
+    fun `no current song means nobody is the requester`() {
+        val rm = RoomManager(roomId = "ABCD")
+        rm.joinGuest(clientId = "c1", guestId = "g1", guestName = "Alex")
+
+        assertFalse(rm.isCurrentSongRequester("g1"))
+        assertNull(rm.currentSongRequesterId())
+    }
+
+    @Test
+    fun `queued songs keep their own requester id`() {
+        val rm = RoomManager(roomId = "ABCD")
+        rm.joinGuest(clientId = "c1", guestId = "g1", guestName = "Alex")
+        rm.joinGuest(clientId = "c2", guestId = "g2", guestName = "Alex")
+
+        rm.addSong(sampleSong("v1"), addedByName = "Alex", addedById = "g1")
+        rm.addSong(sampleSong("v2"), addedByName = "Alex", addedById = "g2")
+
+        assertEquals("g1", rm.state.value.currentSong?.requesterId)
+        assertEquals("g2", rm.state.value.queue.single().song.requesterId)
+    }
+
+    // ---- advance reason --------------------------------------------------------------
+
+    @Test
+    fun `skip and song end are recorded differently`() {
+        val rm = RoomManager(roomId = "ABCD")
+        rm.addSong(sampleSong("v1"), addedByName = "Alex")
+        rm.addSong(sampleSong("v2"), addedByName = "Alex")
+
+        val skipped = rm.skipOrNext(RoomState.ADVANCE_SKIPPED)
+        assertEquals(RoomState.ADVANCE_SKIPPED, skipped.lastAdvance)
+
+        rm.addSong(sampleSong("v3"), addedByName = "Alex")
+        val ended = rm.skipOrNext(RoomState.ADVANCE_SONG_ENDED)
+        assertEquals(RoomState.ADVANCE_SONG_ENDED, ended.lastAdvance)
+    }
+
+    @Test
+    fun `an empty queue clears the advance reason`() {
+        val rm = RoomManager(roomId = "ABCD")
+        rm.addSong(sampleSong("v1"), addedByName = "Alex")
+
+        val afterSkip = rm.skipOrNext()
+        assertNull("nothing is playing, so nothing advanced", afterSkip.lastAdvance)
+        assertNull(afterSkip.currentSong)
+    }

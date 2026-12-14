@@ -319,6 +319,7 @@ class MainActivity : ComponentActivity() {
                             pendingNextRequester = null
                             val state = AppContainer.getRoomManager().skipOrNext()
                             broadcastState(state)
+                            noteAdvance(state)
                         },
                         pendingNextRequester = pendingNextRequester,
                         onClearNextRequest = { pendingNextRequester = null },
@@ -378,8 +379,9 @@ class MainActivity : ComponentActivity() {
                             broadcastState(state)
                         },
                         onVideoEnded = {
-                            val state = AppContainer.getRoomManager().skipOrNext()
+                            val state = AppContainer.getRoomManager().skipOrNext(RoomState.ADVANCE_SONG_ENDED)
                             broadcastState(state)
+                            noteAdvance(state)
                         },
                         onLeaveRoom = {
                             showHostControlsSheet = false
@@ -574,6 +576,9 @@ class MainActivity : ComponentActivity() {
                             initialGuestName = guestName,
                             initialHostAddress = lastHost,
                             apiKeys = savedApiKeys,
+                            apiKeyStatuses = remember(savedApiKeys) {
+                                AppContainer.getYouTubeApi(this).keyStatuses()
+                            },
                             isConnecting = isConnectingGuest,
                             connectionError = connectionError,
                             removedReason = wasRemovedReason,
@@ -582,6 +587,7 @@ class MainActivity : ComponentActivity() {
                             nearbyRooms = nearbyRooms,
                             hasPin = pinStore.hasPin(),
                             discoveryListening = discovery.isListening,
+                            discoveryError = discovery.listenError,
                             onSaveApiKeys = { keys ->
                                 AppContainer.saveApiKeys(this, keys)
                                 savedApiKeys = AppContainer.getSavedApiKeys(this)
@@ -631,10 +637,12 @@ class MainActivity : ComponentActivity() {
                                 onSkip = {
                                     val state = AppContainer.getRoomManager().skipOrNext()
                                     broadcastState(state)
+                                    noteAdvance(state)
                                 },
                                 onVideoEnded = {
-                                    val state = AppContainer.getRoomManager().skipOrNext()
+                                    val state = AppContainer.getRoomManager().skipOrNext(RoomState.ADVANCE_SONG_ENDED)
                                     broadcastState(state)
+                                    noteAdvance(state)
                                 },
                                 onVideoError = { message ->
                                     videoError = message
@@ -948,7 +956,9 @@ class MainActivity : ComponentActivity() {
             is ClientToHost.AddSong -> {
                 val guestId = server?.sessions?.guestIdFor(clientId) ?: return
                 val senderName = rm.guestNameFor(guestId) ?: "Guest"
-                val state = rm.addSong(message.song, senderName)
+                // The id travels with the song so a later authority check never has to
+                // guess from a name. The socket's identity wins over the payload's claim.
+                val state = rm.addSong(message.song, senderName, addedById = guestId)
                 broadcastState(state)
             }
 
@@ -984,7 +994,9 @@ class MainActivity : ComponentActivity() {
             is ClientToHost.Skip -> {
                 if (masterControl.isHolder(clientId)) {
                     pendingNextRequester = null
-                    broadcastState(rm.skipOrNext())
+                    val advanced = rm.skipOrNext()
+                    broadcastState(advanced)
+                    noteAdvance(advanced)
                 } else {
                     server?.sendToClient(clientId, HostToClient.Error(masterControl.checkTransport(clientId).reason))
                 }
@@ -992,12 +1004,12 @@ class MainActivity : ComponentActivity() {
 
             is ClientToHost.NextRequest -> {
                 val guestId = server?.sessions?.guestIdFor(clientId) ?: return
-                // Only the singer of the current song may ask to move on, and only a
-                // handful of times per song, so a bored guest cannot hammer the room.
-                val current = rm.state.value.currentSong
-                if (current != null && current.addedBy != null &&
-                    rm.guestNameFor(guestId) == current.addedBy
-                ) {
+                /*
+                 * Only the guest who queued the current song may ask to move on — so the
+                 * authority check compares *ids*, never display names. Two people called
+                 * Alex must not be able to skip each other's songs.
+                 */
+                if (rm.isCurrentSongRequester(guestId)) {
                     pendingNextRequester = rm.guestNameFor(guestId) ?: "Guest"
                 }
             }
@@ -1143,6 +1155,24 @@ class MainActivity : ComponentActivity() {
         hostServer?.broadcast(HostToClient.RoomStateUpdate(state))
     }
 
+    /**
+     * Logs how the current song was advanced.
+     *
+     * `broadcastState` fires on every mutation, so the advance reason is not logged there;
+     * this is called only by the paths that actually changed the song. "Song ended" and
+     * "the master skipped it" used to look identical in the state *and* in the log, which
+     * made the one question a host actually asks ("why did that song stop?") unanswerable.
+     */
+    private fun noteAdvance(state: RoomState) {
+        val song = state.currentSong ?: return
+        val how = when (state.lastAdvance) {
+            RoomState.ADVANCE_SONG_ENDED -> "ended"
+            RoomState.ADVANCE_SKIPPED -> "skipped"
+            else -> "started"
+        }
+        Log.i(TAG, "Now playing ${song.title} ($how) for ${song.addedBy}")
+    }
+
     private fun setupExternalDisplays() {
         val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
         displayManager = dm
@@ -1152,8 +1182,17 @@ class MainActivity : ComponentActivity() {
             val allDisplays = dm.getDisplays()
             val presentationDisplays = dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
             Log.i(TAG, "Displays: all=${allDisplays.size}, presentation=${presentationDisplays.size}")
+            val player = AppContainer.getAudioPlayer(applicationContext)
             displayDiagnostics = buildString {
                 append("all=${allDisplays.size} presentation=${presentationDisplays.size}")
+                /*
+                 * Audio health, which used to be measured and thrown away. A guest saying
+                 * "you keep cutting out" is either a full jitter queue (dropped frames) or a
+                 * wedged output that the render watchdog had to reset (timeouts) — two very
+                 * different fixes, and until now the app could not tell them apart either.
+                 */
+                append("\naudio dropped=${player.droppedFrames()} resets=${player.renderTimeouts()}")
+                append(" out=${"%.2f".format(player.hostOutputLevel)}")
                 allDisplays.forEach { d ->
                     val flagP = (d.flags and Display.FLAG_PRESENTATION) != 0
                     append("\n#${d.displayId} ${d.name} ")
@@ -1252,8 +1291,9 @@ class MainActivity : ComponentActivity() {
                 display = display,
                 roomStateFlow = AppContainer.getRoomManager().state,
                 onVideoEnded = {
-                    val state = AppContainer.getRoomManager().skipOrNext()
+                    val state = AppContainer.getRoomManager().skipOrNext(RoomState.ADVANCE_SONG_ENDED)
                     broadcastState(state)
+                    noteAdvance(state)
                 }
             ).apply { show() }
             Log.i(TAG, "TvPresentation shown on display ${display.displayId}")
@@ -1754,6 +1794,12 @@ class MainActivity : ComponentActivity() {
                     sampleRate = streamer.currentSampleRate()
                 )
             )
+        } else if (streamer.isActive() || streamer.isStarting()) {
+            // A start is already in flight (fast double tap). Leave the existing state
+            // alone: the first call owns isMicOn and micError, and overwriting them here
+            // would flash "could not open the microphone" on a mic that is about to work.
+            isMicOn = true
+            micError = null
         } else {
             isMicOn = false
             micError = if (ContextCompat.checkSelfPermission(
@@ -1771,8 +1817,37 @@ class MainActivity : ComponentActivity() {
      * True when audio is not coming out of the same speaker the mic is pointed at.
      * Wired headset or A2DP is enough; otherwise the guest is told why feedback happens.
      */
+    /**
+     * Whether audio is currently leaving through headphones or Bluetooth.
+     *
+     * `isWiredHeadsetOn` is deprecated *and* unreliable: since Android 6+ it only reports a
+     * headset with a microphone, and many USB-C and dongle headsets report false. So this
+     * asks the modern route — the audio framework's own output device list — and only then
+     * falls back to the deprecated flags.
+     *
+     * The result is used for a *warning*, never a hard block, precisely because "unknown"
+     * is a real answer here: telling someone they need headphones when they already have
+     * them is worse than the echo the warning is trying to prevent.
+     */
     private fun hasHeadphonesOrBluetooth(): Boolean {
         val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return false
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            val routedElsewhere = am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
+                .any { device ->
+                    when (device.type) {
+                        android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                        android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                        android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                        android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                        android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
+                        android.media.AudioDeviceInfo.TYPE_HEARING_AID,
+                        android.media.AudioDeviceInfo.TYPE_BLE_HEADSET,
+                        android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER -> true
+                        else -> false
+                    }
+                }
+            if (routedElsewhere) return true
+        }
         @Suppress("DEPRECATION")
         return am.isWiredHeadsetOn || am.isBluetoothA2dpOn
     }

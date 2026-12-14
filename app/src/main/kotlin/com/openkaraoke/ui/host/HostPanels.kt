@@ -455,82 +455,47 @@ fun RoomSettingsPanel(
     onRevokeMaster: () -> Unit,
     displayDiagnostics: String,
 ) {
+    /*
+     * Split by *what the setting changes*, not by "group of five rows". The three groups
+     * answer three different questions a host actually asks — where is the picture, what
+     * comes out of the speakers, and who else can control this — and keeping them apart
+     * means the guest-mic row can depend on guests existing without dragging the TV rows
+     * into that condition. Nine toggles in one 170-line body was the version that would
+     * rot first.
+     */
     Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
         SectionLabel("Room settings")
 
         Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
             Column(modifier = Modifier.padding(Space.lg), verticalArrangement = Arrangement.spacedBy(Space.md)) {
-                SettingRow(
-                    icon = { Icon(Icons.Default.Tv, contentDescription = null, tint = if (hasExternalTv && !forceMirroredStage) StagePalette.Emerald else StagePalette.Amber) },
-                    title = "Where the stage is drawn",
-                    body = tvOutputModeLabel.ifBlank { "TV output" },
-                    action = {
-                        TextButton(onClick = onToggleOutputMode) {
-                            Text(if (forceMirroredStage || !hasExternalTv) "Use TV" else "Use phone")
-                        }
-                    }
+                StageOutputSettings(
+                    hasExternalTv = hasExternalTv,
+                    tvOutputModeLabel = tvOutputModeLabel,
+                    forceMirroredStage = forceMirroredStage,
+                    onToggleOutputMode = onToggleOutputMode
                 )
                 Hairline()
-                SettingRow(
-                    icon = { Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = if (squashForMirror) StagePalette.Emerald else MaterialTheme.colorScheme.onSurfaceVariant) },
-                    title = "Stretch fix",
-                    body = if (squashForMirror) {
-                        "On — the picture is pre-squashed so the TV restores 16:9"
-                    } else {
-                        "Off — turn on if the TV picture looks stretched"
-                    },
-                    action = { Switch(checked = squashForMirror, onCheckedChange = { onToggleSquashForMirror() }) }
-                )
-                Hairline()
-                SettingRow(
-                    icon = { Icon(Icons.Default.Subtitles, contentDescription = null, tint = if (roomState.showStatus) StagePalette.Emerald else MaterialTheme.colorScheme.onSurfaceVariant) },
-                    title = "Now-playing bar on the TV",
-                    body = "Off keeps the video fullscreen. The QR badge is separate.",
-                    action = { Switch(checked = roomState.showStatus, onCheckedChange = { onToggleStatus() }) }
+                PictureSettings(
+                    squashForMirror = squashForMirror,
+                    onToggleSquashForMirror = onToggleSquashForMirror,
+                    showStatus = roomState.showStatus,
+                    onToggleStatus = onToggleStatus
                 )
                 if (roomState.guests.isNotEmpty()) {
                     Hairline()
-                    SettingRow(
-                        icon = {
-                            Icon(
-                                imageVector = if (roomState.guestMicMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                                contentDescription = null,
-                                tint = if (roomState.guestMicMuted) MaterialTheme.colorScheme.error else StagePalette.Emerald
-                            )
-                        },
-                        title = "Guest microphones",
-                        body = if (roomState.guestMicMuted) {
-                            "Muted at the speaker — nothing from singers is audible"
-                        } else {
-                            "${roomState.guests.count { it.isMicOn }} of ${roomState.guestCount} live"
-                        },
-                        action = {
-                            Switch(
-                                checked = !roomState.guestMicMuted,
-                                onCheckedChange = { onToggleGuestMics() }
-                            )
-                        }
+                    GuestAudioSettings(
+                        muted = roomState.guestMicMuted,
+                        liveCount = roomState.guests.count { it.isMicOn },
+                        guestCount = roomState.guestCount,
+                        onToggleGuestMics = onToggleGuestMics
                     )
                 }
                 Hairline()
-                SettingRow(
-                    icon = { Icon(Icons.Default.Lock, contentDescription = null, tint = if (hasPin) StagePalette.Emerald else MaterialTheme.colorScheme.onSurfaceVariant) },
-                    title = "Master PIN",
-                    body = when {
-                        roomState.masterGuestName != null -> "${roomState.masterGuestName} is using it right now"
-                        hasPin -> "On — one guest at a time can type it to control the room"
-                        else -> "Off — only this phone controls the room"
-                    },
-                    action = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (roomState.masterGuestId != null) {
-                                TextButton(onClick = onRevokeMaster) { Text("Revoke") }
-                            }
-                            TextButton(onClick = onOpenPinSettings) {
-                                Text(if (hasPin) "Change" else "Set")
-                            }
-                        }
-                    }
+                MasterControlSettings(
+                    roomState = roomState,
+                    hasPin = hasPin,
+                    onOpenPinSettings = onOpenPinSettings,
+                    onRevokeMaster = onRevokeMaster
                 )
             }
         }
@@ -561,6 +526,141 @@ fun RoomSettingsPanel(
             }
         }
     }
+}
+
+/** Which screen the stage is drawn on, and the stretch fix that belongs with it. */
+@Composable
+private fun StageOutputSettings(
+    hasExternalTv: Boolean,
+    tvOutputModeLabel: String,
+    forceMirroredStage: Boolean,
+    onToggleOutputMode: () -> Unit,
+) {
+    SettingRow(
+        icon = {
+            Icon(
+                Icons.Default.Tv,
+                contentDescription = null,
+                tint = if (hasExternalTv && !forceMirroredStage) StagePalette.Emerald else StagePalette.Amber
+            )
+        },
+        title = "Where the stage is drawn",
+        body = tvOutputModeLabel.ifBlank { "TV output" },
+        action = {
+            TextButton(onClick = onToggleOutputMode) {
+                Text(if (forceMirroredStage || !hasExternalTv) "Use TV" else "Use phone")
+            }
+        }
+    )
+}
+
+/** What the TV itself shows: the stretch fix and the now-playing bar. */
+@Composable
+private fun PictureSettings(
+    squashForMirror: Boolean,
+    onToggleSquashForMirror: () -> Unit,
+    showStatus: Boolean,
+    onToggleStatus: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(Space.md)) {
+        SettingRow(
+            icon = {
+                Icon(
+                    Icons.Default.SwapHoriz,
+                    contentDescription = null,
+                    tint = if (squashForMirror) StagePalette.Emerald else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            title = "Stretch fix",
+            body = if (squashForMirror) {
+                "On — the picture is pre-squashed so the TV restores 16:9"
+            } else {
+                "Off — turn on if the TV picture looks stretched"
+            },
+            action = {
+                Switch(checked = squashForMirror, onCheckedChange = { onToggleSquashForMirror() })
+            }
+        )
+        Hairline()
+        SettingRow(
+            icon = {
+                Icon(
+                    Icons.Default.Subtitles,
+                    contentDescription = null,
+                    tint = if (showStatus) StagePalette.Emerald else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            title = "Now-playing bar on the TV",
+            body = "Off keeps the video fullscreen. The QR badge is separate.",
+            action = { Switch(checked = showStatus, onCheckedChange = { onToggleStatus() }) }
+        )
+    }
+}
+
+/** The room-wide guest microphone override. */
+@Composable
+private fun GuestAudioSettings(
+    muted: Boolean,
+    liveCount: Int,
+    guestCount: Int,
+    onToggleGuestMics: () -> Unit,
+) {
+    SettingRow(
+        icon = {
+            Icon(
+                imageVector = if (muted) Icons.Default.MicOff else Icons.Default.Mic,
+                contentDescription = null,
+                tint = if (muted) MaterialTheme.colorScheme.error else StagePalette.Emerald
+            )
+        },
+        title = "Guest microphones",
+        body = if (muted) {
+            "Muted at the speaker — nothing from singers is audible"
+        } else {
+            "$liveCount of $guestCount live"
+        },
+        action = {
+            Switch(
+                checked = !muted,
+                onCheckedChange = { onToggleGuestMics() }
+            )
+        }
+    )
+}
+
+/** The master PIN: whether it exists, who holds it now, and how to take it back. */
+@Composable
+private fun MasterControlSettings(
+    roomState: RoomState,
+    hasPin: Boolean,
+    onOpenPinSettings: () -> Unit,
+    onRevokeMaster: () -> Unit,
+) {
+    SettingRow(
+        icon = {
+            Icon(
+                Icons.Default.Lock,
+                contentDescription = null,
+                tint = if (hasPin) StagePalette.Emerald else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        title = "Master PIN",
+        body = when {
+            roomState.masterGuestName != null -> "${roomState.masterGuestName} is using it right now"
+            hasPin -> "On — one guest at a time can type it to control the room"
+            else -> "Off — only this phone controls the room"
+        },
+        action = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (roomState.masterGuestId != null) {
+                    TextButton(onClick = onRevokeMaster) { Text("Revoke") }
+                }
+                TextButton(onClick = onOpenPinSettings) {
+                    Text(if (hasPin) "Change" else "Set")
+                }
+            }
+        }
+    )
 }
 
 @Composable

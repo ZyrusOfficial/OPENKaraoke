@@ -67,6 +67,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.openkaraoke.model.QueueItem
 import com.openkaraoke.model.RoomState
 import com.openkaraoke.model.Song
 import com.openkaraoke.ui.components.DetailRow
@@ -624,10 +625,15 @@ private fun RoomTab(
     onKickGuest: (guestId: String, name: String) -> Unit,
     onLeaveRoom: () -> Unit,
 ) {
+    /*
+     * Four panels, four questions: what is playing, what can I do about it, who is here,
+     * and is my link healthy. This used to be one ~360-line composable holding all of them
+     * plus the master-key switch and the invite code, which meant every change to any one
+     * of them risked the other three.
+     */
     val hostAddress = roomState.hostIp.ifBlank { fallbackHostAddress.fallbackHost() }
     val qrData = "http://$hostAddress:${roomState.hostPort}/join" +
         if (roomState.roomToken.isNotBlank()) "?room=${roomState.roomToken}" else ""
-    var showQr by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -635,241 +641,40 @@ private fun RoomTab(
         verticalArrangement = Arrangement.spacedBy(Space.md)
     ) {
         item(key = "now") {
-            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
-                val song = roomState.currentSong
-                if (song == null) {
-                    Column(modifier = Modifier.padding(Space.lg)) {
-                        Text(
-                            text = "Nothing is playing",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Add something in the Songs tab and it starts right away.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                } else {
-                    Row(modifier = Modifier.padding(Space.md), verticalAlignment = Alignment.CenterVertically) {
-                        SongThumbnail(
-                            url = song.thumbnailUrl,
-                            contentDescription = null,
-                            modifier = Modifier.size(width = 88.dp, height = 66.dp)
-                        )
-                        Spacer(Modifier.width(Space.md))
-                        Column(modifier = Modifier.weight(1f)) {
-                            StatusPill(
-                                text = if (roomState.isPlaying) "Playing" else "Paused",
-                                tone = if (roomState.isPlaying) Tone.Live else Tone.Wait
-                            )
-                            Spacer(Modifier.height(Space.xs))
-                            Text(
-                                text = song.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (!song.addedBy.isNullOrBlank()) {
-                                Text(
-                                    text = "Added by ${song.addedBy}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            NowPlayingCard(roomState)
         }
 
         item(key = "controls") {
-            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
-                Column(modifier = Modifier.padding(Space.lg), verticalArrangement = Arrangement.spacedBy(Space.md)) {
-                    SectionLabel(if (hasMasterControl) "Your controls" else "Room controls")
-
-                    if (hasMasterControl) {
-                        // Real transport, because the PIN was typed.
-                        Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                            Button(
-                                onClick = onPlayPause,
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(52.dp)
-                            ) {
-                                Text(if (roomState.isPlaying) "Pause" else "Play")
-                            }
-                            OutlinedButton(
-                                onClick = onSkip,
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(52.dp)
-                            ) {
-                                Icon(Icons.Default.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(Space.xs))
-                                Text("Skip")
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                                contentDescription = "Room volume",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Slider(
-                                value = roomState.volume,
-                                onValueChange = onVolumeChanged,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = Space.sm)
-                            )
-                            Text(
-                                text = "${(roomState.volume * 100).roundToInt()}%",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.width(40.dp)
-                            )
-                        }
-                    } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
-                            Button(
-                                onClick = onRequestNext,
-                                enabled = roomState.currentSong != null,
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(52.dp)
-                            ) {
-                                Icon(Icons.Default.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(Space.xs))
-                                Text("Ask for next")
-                            }
-                            SecondaryAction(
-                                label = "Unlock",
-                                onClick = onOpenMasterControl,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Text(
-                            text = "The host runs playback. \"Ask for next\" sends them a request. " +
-                                "If they gave you the PIN, unlock to control the room yourself.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    if (roomState.masterGuestName != null && !hasMasterControl) {
-                        Hairline()
-                        Text(
-                            text = "${roomState.masterGuestName} has master control right now.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
+            GuestRoomControls(
+                roomState = roomState,
+                hasMasterControl = hasMasterControl,
+                onRequestNext = onRequestNext,
+                onPlayPause = onPlayPause,
+                onSkip = onSkip,
+                onVolumeChanged = onVolumeChanged,
+                onOpenMasterControl = onOpenMasterControl
+            )
         }
 
-        /* ---------------------------------------------------------------- members */
         item(key = "members-label") {
             SectionLabel("In the room · ${roomState.guestCount}")
         }
 
         item(key = "members") {
-            Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                roomState.guests.forEach { guest ->
-                    val isSelf = guest.name == guestName
-                    val isMasterGuest = roomState.masterGuestId == guest.id
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (guest.isMicOn) {
-                            Icon(
-                                imageVector = Icons.Default.Mic,
-                                contentDescription = "Microphone live",
-                                tint = StagePalette.Emerald,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(Modifier.width(Space.xs))
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (isSelf) "${guest.name} (you)" else guest.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (isMasterGuest) {
-                                Text(
-                                    text = "Has master control",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                        /*
-                         * The remove button exists only for the master, and never for
-                         * yourself. Stopping short of that is deliberate: this is the one
-                         * destructive control in the app, and a guest seeing a disabled
-                         * "remove" next to every name would read as a threat.
-                         */
-                        if (hasMasterControl && !isSelf && !isMasterGuest) {
-                            TextButton(
-                                onClick = { onKickGuest(guest.id, guest.name) },
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) {
-                                Text(
-                                    text = "Remove",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            MembersList(
+                roomState = roomState,
+                guestName = guestName,
+                hasMasterControl = hasMasterControl,
+                onKickGuest = onKickGuest
+            )
         }
 
-        /* --------------------------------------------- master's own search preference */
         if (hasMasterControl) {
             item(key = "master-keys") {
-                Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
-                    Column(modifier = Modifier.padding(Space.lg)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Use my own YouTube keys",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = if (masterUsesOwnKeys) {
-                                        "Searches run on this phone. Needs a key saved in Settings."
-                                    } else {
-                                        "Searches run on the host's keys — nothing spent from yours."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = masterUsesOwnKeys,
-                                onCheckedChange = onToggleMasterUsesOwnKeys
-                            )
-                        }
-                    }
-                }
+                MasterKeyPreference(
+                    usesOwnKeys = masterUsesOwnKeys,
+                    onToggle = onToggleMasterUsesOwnKeys
+                )
             }
         }
 
@@ -887,79 +692,361 @@ private fun RoomTab(
             }
         } else {
             items(roomState.queue, key = { "${it.position}_${it.song.videoId}" }) { item ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = Space.xs),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${item.position + 1}",
-                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.width(24.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = item.song.title,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = item.song.addedBy?.let { "Added by $it" } ?: item.song.channel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+                QueueRow(item)
             }
         }
 
         item(key = "invite") {
-            Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-                SectionLabel("Invite someone")
-                SecondaryAction(
-                    label = if (showQr) "Hide the code" else "Show the room code",
-                    onClick = { showQr = !showQr },
-                    modifier = Modifier.fillMaxWidth(),
-                    icon = { Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp)) }
+            InvitePanel(hostAddress = hostAddress, hostPort = roomState.hostPort, qrData = qrData)
+        }
+
+        item(key = "connection") {
+            ConnectionPanel(
+                hostAddress = hostAddress,
+                linkRttMs = linkRttMs,
+                guestName = guestName,
+                onLeaveRoom = onLeaveRoom
+            )
+        }
+    }
+}
+
+/** What is on right now, or an honest empty state. */
+@Composable
+private fun NowPlayingCard(roomState: RoomState) {
+    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
+        val song = roomState.currentSong
+        if (song == null) {
+            Column(modifier = Modifier.padding(Space.lg)) {
+                Text(
+                    text = "Nothing is playing",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
-                if (showQr) {
-                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        QrBadge(data = qrData, sizeDp = 168.dp, label = "$hostAddress:${roomState.hostPort}")
+                Text(
+                    text = "Add something in the Songs tab and it starts right away.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            Row(modifier = Modifier.padding(Space.md), verticalAlignment = Alignment.CenterVertically) {
+                SongThumbnail(
+                    url = song.thumbnailUrl,
+                    contentDescription = null,
+                    modifier = Modifier.size(width = 88.dp, height = 66.dp)
+                )
+                Spacer(Modifier.width(Space.md))
+                Column(modifier = Modifier.weight(1f)) {
+                    StatusPill(
+                        text = if (roomState.isPlaying) "Playing" else "Paused",
+                        tone = if (roomState.isPlaying) Tone.Live else Tone.Wait
+                    )
+                    Spacer(Modifier.height(Space.xs))
+                    Text(
+                        text = song.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!song.addedBy.isNullOrBlank()) {
+                        Text(
+                            text = "Added by ${song.addedBy}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
         }
+    }
+}
 
-        item(key = "connection") {
-            Column {
-                SectionLabel("Connection")
-                DetailRow(label = "Host", value = hostAddress, mono = true)
-                DetailRow(
-                    label = "Round trip",
-                    value = if (linkRttMs > 0) "$linkRttMs ms" else "measuring…",
-                    mono = true,
-                    valueColor = when {
-                        linkRttMs == 0L -> MaterialTheme.colorScheme.onSurfaceVariant
-                        linkRttMs < 60 -> StagePalette.Emerald
-                        linkRttMs < 150 -> StagePalette.Amber
-                        else -> MaterialTheme.colorScheme.error
+/**
+ * Transport for the master, a request for everyone else.
+ *
+ * The asymmetry is the point: a guest with no PIN gets exactly one button, because that is
+ * exactly one power. Showing them a disabled Play/Skip pair would suggest they are one tap
+ * from control, and they are not — the host has to hand it over.
+ */
+@Composable
+private fun GuestRoomControls(
+    roomState: RoomState,
+    hasMasterControl: Boolean,
+    onRequestNext: () -> Unit,
+    onPlayPause: () -> Unit,
+    onSkip: () -> Unit,
+    onVolumeChanged: (Float) -> Unit,
+    onOpenMasterControl: () -> Unit,
+) {
+    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
+        Column(modifier = Modifier.padding(Space.lg), verticalArrangement = Arrangement.spacedBy(Space.md)) {
+            SectionLabel(if (hasMasterControl) "Your controls" else "Room controls")
+
+            if (hasMasterControl) {
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    Button(
+                        onClick = onPlayPause,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp)
+                    ) {
+                        Text(if (roomState.isPlaying) "Pause" else "Play")
                     }
-                )
-                DetailRow(label = "You are", value = guestName)
-                Spacer(Modifier.height(Space.md))
-                TextButton(
-                    onClick = onLeaveRoom,
-                    modifier = Modifier.heightIn(min = 48.dp)
+                    OutlinedButton(
+                        onClick = onSkip,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp)
+                    ) {
+                        Icon(Icons.Default.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(Space.xs))
+                        Text("Skip")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Leave the room", color = MaterialTheme.colorScheme.error)
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = "Room volume",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Slider(
+                        value = roomState.volume,
+                        onValueChange = onVolumeChanged,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = Space.sm)
+                    )
+                    Text(
+                        text = "${(roomState.volume * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.width(40.dp)
+                    )
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
+                    Button(
+                        onClick = onRequestNext,
+                        enabled = roomState.currentSong != null,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp)
+                    ) {
+                        Icon(Icons.Default.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(Space.xs))
+                        Text("Ask for next")
+                    }
+                    SecondaryAction(
+                        label = "Unlock",
+                        onClick = onOpenMasterControl,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Text(
+                    text = "The host runs playback. \"Ask for next\" sends them a request. " +
+                        "If they gave you the PIN, unlock to control the room yourself.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (roomState.masterGuestName != null && !hasMasterControl) {
+                Hairline()
+                Text(
+                    text = "${roomState.masterGuestName} has master control right now.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+/** Who is in the room, and — for the master only — who can be removed. */
+@Composable
+private fun MembersList(
+    roomState: RoomState,
+    guestName: String,
+    hasMasterControl: Boolean,
+    onKickGuest: (guestId: String, name: String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+        roomState.guests.forEach { guest ->
+            val isSelf = guest.name == guestName
+            val isMasterGuest = roomState.masterGuestId == guest.id
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (guest.isMicOn) {
+                    Icon(
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = "Microphone live",
+                        tint = StagePalette.Emerald,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(Space.xs))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isSelf) "${guest.name} (you)" else guest.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (isMasterGuest) {
+                        Text(
+                            text = "Has master control",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                /*
+                 * The remove button exists only for the master, and never for yourself or
+                 * the current master. Stopping short of that is deliberate: this is the one
+                 * destructive control in the app, and a guest seeing a disabled "remove"
+                 * next to every name would read as a threat.
+                 */
+                if (hasMasterControl && !isSelf && !isMasterGuest) {
+                    TextButton(
+                        onClick = { onKickGuest(guest.id, guest.name) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = "Remove",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             }
+        }
+    }
+}
+
+/** The master's opt-in: spend my quota, not the host's. */
+@Composable
+private fun MasterKeyPreference(usesOwnKeys: Boolean, onToggle: (Boolean) -> Unit) {
+    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
+        Column(modifier = Modifier.padding(Space.lg)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Use my own YouTube keys",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (usesOwnKeys) {
+                            "Searches run on this phone. Needs a key saved in Settings."
+                        } else {
+                            "Searches run on the host's keys — nothing spent from yours."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = usesOwnKeys, onCheckedChange = onToggle)
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueueRow(item: QueueItem) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = Space.xs),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "${item.position + 1}",
+            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(24.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.song.title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = item.song.addedBy?.let { "Added by $it" } ?: item.song.channel,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/** The QR code, folded away until asked for. */
+@Composable
+private fun InvitePanel(hostAddress: String, hostPort: Int, qrData: String) {
+    var showQr by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+        SectionLabel("Invite someone")
+        SecondaryAction(
+            label = if (showQr) "Hide the code" else "Show the room code",
+            onClick = { showQr = !showQr },
+            modifier = Modifier.fillMaxWidth(),
+            icon = { Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp)) }
+        )
+        if (showQr) {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                QrBadge(data = qrData, sizeDp = 168.dp, label = "$hostAddress:$hostPort")
+            }
+        }
+    }
+}
+
+/** Link health and the way out. */
+@Composable
+private fun ConnectionPanel(
+    hostAddress: String,
+    linkRttMs: Long,
+    guestName: String,
+    onLeaveRoom: () -> Unit,
+) {
+    Column {
+        SectionLabel("Connection")
+        DetailRow(label = "Host", value = hostAddress, mono = true)
+        DetailRow(
+            label = "Round trip",
+            value = if (linkRttMs > 0) "$linkRttMs ms" else "measuring…",
+            mono = true,
+            valueColor = when {
+                linkRttMs == 0L -> MaterialTheme.colorScheme.onSurfaceVariant
+                linkRttMs < 60 -> StagePalette.Emerald
+                linkRttMs < 150 -> StagePalette.Amber
+                else -> MaterialTheme.colorScheme.error
+            }
+        )
+        DetailRow(label = "You are", value = guestName)
+        Spacer(Modifier.height(Space.md))
+        TextButton(
+            onClick = onLeaveRoom,
+            modifier = Modifier.heightIn(min = 48.dp)
+        ) {
+            Text("Leave the room", color = MaterialTheme.colorScheme.error)
         }
     }
 }

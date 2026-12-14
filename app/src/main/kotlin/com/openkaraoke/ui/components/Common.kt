@@ -95,27 +95,6 @@ fun StatusPill(
 
 enum class Tone { Live, Good, Wait, Bad, Neutral }
 
-/** A monospace value the user has to read and type elsewhere (IP, room code, PIN). */
-@Composable
-fun MonoValue(
-    value: String,
-    modifier: Modifier = Modifier,
-    tone: Color = StagePalette.TextPrimary,
-) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        modifier = modifier
-    ) {
-        Text(
-            text = value,
-            style = MonoStyle,
-            color = tone,
-            modifier = Modifier.padding(horizontal = Space.md, vertical = Space.sm)
-        )
-    }
-}
-
 /**
  * Section header: a small caps label with a hairline underneath.
  *

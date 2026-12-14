@@ -72,14 +72,6 @@ object AppContainer {
         youTubeApi = YouTubeApi(ApiKeyPool(clean))
     }
 
-    /** First key, for the one-line "is a key configured" checks in the UI. */
-    fun getSavedApiKey(context: Context): String = getSavedApiKeys(context).firstOrNull().orEmpty()
-
-    /** Legacy entry point: saves a single key, replacing whatever was there. */
-    fun saveApiKey(context: Context, apiKey: String) {
-        saveApiKeys(context, listOf(apiKey))
-    }
-
     fun saveGuestName(context: Context, name: String) {
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

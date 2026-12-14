@@ -14,6 +14,13 @@ data class Song(
     val channel: String,
     val thumbnailUrl: String,
     val addedBy: String? = null,
+    /**
+     * Guest id of the person who queued this song.
+     *
+     * [addedBy] is a *display name* and two guests can share one, so anything that grants
+     * a privilege based on who asked for the song must use this field, never the name.
+     */
+    val requesterId: String? = null,
     val addedAt: Long = System.currentTimeMillis(),
     /**
      * How many backing tracks have already failed to play on the host.
@@ -22,7 +29,8 @@ data class Song(
      */
     val fallbackAttempt: Int = 0
 ) {
-    fun withAddedBy(addedBy: String): Song = copy(addedBy = addedBy)
+    fun withAddedBy(addedBy: String, requesterId: String? = this.requesterId): Song =
+        copy(addedBy = addedBy, requesterId = requesterId)
 }
 
 @Serializable
@@ -73,6 +81,15 @@ data class RoomState(
      */
     val masterGuestId: String? = null,
     val hasYouTubeApiKey: Boolean = false,
+    /**
+     * How the current song was advanced: [ADVANCE_SONG_ENDED] when the video ran out,
+     * [ADVANCE_SKIPPED] when a human pressed Skip.
+     *
+     * The state was identical either way, so nobody could tell "the song finished" from
+     * "the master skipped it" — not in the UI, not in the log, not on the TV. Serialised,
+     * so it survives a reconnect like every other field.
+     */
+    val lastAdvance: String? = null,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     val guestCount: Int
@@ -81,6 +98,14 @@ data class RoomState(
     /** Display name of the guest holding master control, or null. */
     val masterGuestName: String?
         get() = masterGuestId?.let { id -> guests.firstOrNull { it.id == id }?.name }
+
+    companion object {
+        /** The video ran out and the next song was promoted automatically. */
+        const val ADVANCE_SONG_ENDED = "ended"
+
+        /** A human (host or master) pressed Skip. */
+        const val ADVANCE_SKIPPED = "skipped"
+    }
 }
 
 @Serializable
