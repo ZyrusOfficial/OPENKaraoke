@@ -167,3 +167,34 @@ the first version of the gate — is in `docs/MIC_AUDIO.md`.
 
 Nothing in this pass adds UI: every fix is in the audio/network/state layers, which is
 where the echo, identity and latency bugs actually lived.
+
+## Round 8 — networking reliability, multi-key search, PIN master control, UI redesign
+
+The criticism of the connection path, the threat model for the PIN, and the eight defects
+that were fixed are written up in `docs/NETWORK_REVIEW.md`. Summary of what changed here:
+
+* **Connection** — the host advertises the port it actually bound (8080–8090 probe), a UDP
+  beacon puts rooms in a one-tap list, liveness is *checked* rather than assumed (silent
+  sockets are closed after 16 s), reconnect backoff is jittered and capped, and a failure
+  now names its likely cause (wrong subnet, AP isolation, stale QR, out-of-date APK).
+* **Search** — `ApiKeyPool` holds several YouTube keys, rotates them, and parks one that
+  reports quota exhaustion instead of letting it slow every search.
+* **PIN + master control** — a guest who types the host's PIN gets transport control on
+  their own phone. The PIN is PBKDF2-hashed at rest, never crosses the wire, is
+  rate-limited per socket and globally, and the grant is bound to the connection.
+* **UI** — the whole surface was rebuilt on a new token set: one accent colour, two radii,
+  a spacing scale, window size classes instead of device checks, real empty/loading/error
+  states, 48 dp targets and `contentDescription` on every meaningful control.
+
+| Area | Covered by |
+| --- | --- |
+| PIN hashing, storage record, weak-code policy | `PinVaultTest` |
+| Guess rate limiting (per socket + global) | `PinThrottleTest` |
+| Who may drive the room, and for how long | `MasterControlTest` |
+| Key rotation, quota/invalid classification | `ApiKeyPoolTest` |
+| Subnet comparison and failure advice | `LinkDiagnosticsTest` |
+| UDP beacon format and hygiene | `DiscoveryPacketTest` |
+| Reconnect growth, cap and jitter spread | `ReconnectPolicyTest` |
+| Protocol version and message compatibility | `ProtocolCompatibilityTest` |
+
+Suite total after this pass: **167 tests in 19 classes**, all green in CI.
