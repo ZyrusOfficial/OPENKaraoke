@@ -56,7 +56,7 @@ class ReconnectPolicyTest {
     }
 
     @Test
-    fun `a bounded policy gives up; the default does not`() {
+    fun `a bounded policy gives up but the default does not`() {
         val bounded = ReconnectPolicy(maxAttempts = 3)
         assertFalse(bounded.shouldGiveUp(1))
         assertFalse(bounded.shouldGiveUp(2))
