@@ -90,9 +90,13 @@ class PinVaultTest {
 
     @Test
     fun `old records are flagged for upgrade`() {
-        val legacy = PinVault.create("4821", iterations = 10_000)
-        assertTrue(PinVault.needsUpgrade(legacy))
-        val current = PinVault.create("4821", fast)
-        assertFalse(PinVault.needsUpgrade(current))
+        // A record made by an older build with a lower work factor.
+        assertTrue(PinVault.needsUpgrade(PinVault.create("4821", iterations = 10_000)))
+        // A record written with the current (default) work factor needs no upgrade.
+        assertFalse(PinVault.needsUpgrade(PinVault.create("4821")))
+        // The upgrade path verifies the old record before anything is rewritten.
+        val legacy = PinVault.create("4821", iterations = 1_000)
+        assertTrue(PinVault.verify("4821", legacy))
+        assertFalse(PinVault.verify("9999", legacy))
     }
 }

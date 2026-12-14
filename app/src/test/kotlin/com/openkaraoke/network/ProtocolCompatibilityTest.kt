@@ -14,13 +14,36 @@ import org.junit.Test
  */
 class ProtocolCompatibilityTest {
 
+    private val FULL_JOIN = ClientToHost.Join(
+        guestName = "Alice",
+        guestId = "g1",
+        roomToken = "abc123",
+        sampleRate = 48_000,
+        protocolVersion = NetworkProtocol.PROTOCOL_VERSION,
+    )
+
+    @Test
+    fun `a current join survives a round trip with every field intact`() {
+        val json = NetworkProtocol.json.encodeToString(ClientToHost.serializer(), FULL_JOIN)
+        val back = NetworkProtocol.json.decodeFromString(ClientToHost.serializer(), json)
+        assertEquals(FULL_JOIN, back)
+    }
+
     @Test
     fun `join carries a version and defaults to the old one for old guests`() {
-        // An older APK sends no protocolVersion; kotlinx gives it the default.
-        val json = """{"guestName":"Alice","guestId":"g1"}"""
-        val decoded = NetworkProtocol.json.decodeFromString(ClientToHost.serializer(), json)
+        // Build the JSON the way an older APK would have: encode a join, then drop the
+        // field it did not know about. This avoids hard-coding the polymorphic
+        // discriminator, which is an implementation detail of kotlinx.serialization.
+        val full = NetworkProtocol.json.encodeToString(ClientToHost.serializer(), FULL_JOIN)
+        val oldGuestJson = full.replace(Regex(""","protocolVersion":\d+"""), "")
+        assertTrue("fixture should not still contain the field", !oldGuestJson.contains("protocolVersion"))
+
+        val decoded = NetworkProtocol.json.decodeFromString(ClientToHost.serializer(), oldGuestJson)
         val join = decoded as ClientToHost.Join
+        // The default is the *old* version, which is how a host recognises an APK that
+        // predates the field.
         assertEquals(1, join.protocolVersion)
+        assertEquals(FULL_JOIN.guestName, join.guestName)
     }
 
     @Test
@@ -86,10 +109,14 @@ class ProtocolCompatibilityTest {
 
     @Test
     fun `an unknown field from a newer guest does not break an older host`() {
-        val json = """{"guestName":"Bob","guestId":"g2","roomToken":"","sampleRate":48000,"somethingNew":true}"""
-        val decoded = NetworkProtocol.json.decodeFromString(ClientToHost.serializer(), json)
+        // A future APK adds a field. `ignoreUnknownKeys` must make that harmless.
+        val full = NetworkProtocol.json.encodeToString(ClientToHost.serializer(), FULL_JOIN)
+        val newerJson = full.dropLast(1) + ""","somethingNew":true,"alsoNew":{"deep":1}}"""
+        val decoded = NetworkProtocol.json.decodeFromString(ClientToHost.serializer(), newerJson)
         assertNotNull(decoded)
-        assertEquals("Bob", (decoded as ClientToHost.Join).guestName)
+        val join = decoded as ClientToHost.Join
+        assertEquals(FULL_JOIN.guestName, join.guestName)
+        assertEquals(FULL_JOIN.sampleRate, join.sampleRate)
     }
 
     @Test
