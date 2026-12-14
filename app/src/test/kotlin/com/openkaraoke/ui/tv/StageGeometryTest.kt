@@ -37,9 +37,24 @@ class StageGeometryTest {
 
     @Test
     fun `bar percentage for a 19_5 by 9 phone`() {
-        // 2340 x 1080 = 2.166:1 -> the 16:9 box is 1920 wide, so ~7% of height is bars
-        val percent = StageGeometry.barPercent(2340f, 1080f)
-        assertEquals(7, percent)
+        // 2340 x 1080 = 2.166:1. A 16:9 box 1080 tall is 1920 wide, so the *width* is what
+        // is left over: there are no vertical bars at all for a wide screen. The old
+        // expectation of 7% was simply wrong and had been failing unnoticed, because the
+        // workflow ran tests with continue-on-error.
+        assertEquals(0, StageGeometry.barPercent(2340f, 1080f))
+        val (w, h) = StageGeometry.letterbox(2340f, 1080f)
+        assertEquals(1080f, h, tolerance)
+        assertEquals(420f, StageGeometry.horizontalBarDp(2340f, 1080f), tolerance)
+        assertEquals(1080f * 16f / 9f, w, tolerance)
+    }
+
+    @Test
+    fun `a tall phone letterboxes top and bottom`() {
+        // Portrait-ish 1080 x 2400: the 16:9 box is limited by width.
+        val (w, h) = StageGeometry.letterbox(1080f, 2400f)
+        assertEquals(1080f, w, tolerance)
+        assertEquals(607.5f, h, tolerance)
+        assertEquals(2400f - h, StageGeometry.verticalBarDp(1080f, 2400f), tolerance)
     }
 
     @Test

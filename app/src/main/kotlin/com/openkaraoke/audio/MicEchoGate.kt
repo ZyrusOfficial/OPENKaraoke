@@ -35,16 +35,14 @@ import kotlin.math.sqrt
 class MicEchoGate(
     /** Additional level (linear, 0..1) a frame must exceed its expectation by. */
     private val openMargin: Float = 0.045f,
-    /** The gate closes again only below this, to stop chatter on sustained notes. */
-    private val closeMargin: Float = 0.012f,
-    /** How long a frame may open the gate on its own before we trust the change. */
-    private val openAttackFrames: Int = 2,
     /** Smoothed host level: slow enough to ignore the track's own transients. */
     private val hostSmoothing: Float = 0.25f,
     /** How fast the learned bleed ratio adapts. */
     private val bleedLearningRate: Float = 0.02f,
     /** Bleed above this is not "bleed", it is the singer: stop learning from it. */
     private val maxLearnableBleed: Float = 0.55f,
+    /** Frames below the expectation needed to close, so a held note does not chatter. */
+    private val closeAfterFrames: Int = 2,
 ) {
 
     /** Smoothed host output level, 0..1 (linear RMS domain). */
@@ -55,13 +53,21 @@ class MicEchoGate(
     var bleedRatio: Float = DEFAULT_BLEED
         private set
 
-    /** True while the gate is passing frames. */
-    var isOpen: Boolean = true
+    /** True while the gate is passing frames. Starts closed: prove you are a singer. */
+    var isOpen: Boolean = false
         private set
 
-    private var openStreak = 0
-    private var closeStreak = 0
+    /** Consecutive frames that did not clear the expected bleed. */
+    @Volatile
+    private var quietRun = 0
+    /** Consecutive frames the gate has been open. */
+    @Volatile
+    private var openFrames = 0
+    /** Recent frame levels, for [isStable]. */
+    private val levelRing = ArrayDeque<Float>(LEVEL_RING)
+    @Volatile
     private var lastOpenAt = 0L
+    @Volatile
     private var framesSeen = 0
 
     /** Absolute safety: above this the gate stays shut no matter what (clipping). */
@@ -74,9 +80,13 @@ class MicEchoGate(
      * @param hostLevel current host output level (0..1); 0 when the host is silent,
      *   which trivially opens the gate
      * @param hostingMuted true when the host has muted its own mic playback
-     * @param nowMs monotonic time, for the "recently opened" hysteresis
+     * @param nowMs monotonic time (kept for diagnostics/logging by callers)
      * @return true when the frame may be played
+     *
+     * Frames are consumed by one audio thread, so the mutable state needs no lock; the
+     * counters are volatile only so diagnostics can read them from elsewhere.
      */
+    @Synchronized
     fun shouldPass(
         micLevel: Float,
         hostLevel: Float,
@@ -87,60 +97,59 @@ class MicEchoGate(
         val mic = micLevel.coerceIn(0f, 1f)
         this.hostLevel += (hostLevel.coerceIn(0f, 1f) - this.hostLevel) * hostSmoothing
 
-        if (hostingMuted) {
-            // The host chose silence. Nothing to echo, nothing to gate against.
-            return settle(true, nowMs)
-        }
+        if (hostingMuted) return settle(true, nowMs)
+
         // Clipping is never a singer we want to amplify.
         if (mic > clipCeiling) return settle(false, nowMs)
 
-        // Learn the room only from stable, echo-plausible frames.
-        learnBleed(mic)
-
-        // Nothing playing locally: the gate has no reason to close at all.
-        if (this.hostLevel < SILENCE_LEVEL) {
+        // Nothing playing locally *right now*: there is nothing to echo, so anything the
+        // microphone hears is a person. The check uses the instantaneous level, not the
+        // smoothed one, so the gate opens the moment a song ends instead of waiting for
+        // the estimate to decay.
+        if (hostLevel.coerceIn(0f, 1f) < SILENCE_LEVEL || this.hostLevel < SILENCE_LEVEL) {
             return settle(true, nowMs)
         }
 
+        if (levelRing.size == LEVEL_RING) levelRing.removeFirst()
+        levelRing.addLast(mic)
+
         val expected = this.bleedRatio * this.hostLevel
-        // A quiet guest in a loud room is almost certainly the room talking.
-        if (mic < expected - closeMargin) {
-            openStreak = 0
-            closeStreak++
-            if (closeStreak >= openAttackFrames) {
-                isOpen = false
-            }
-        } else if (mic > expected + openMargin) {
-            closeStreak = 0
-            openStreak++
-            if (openStreak >= openAttackFrames || isOpen) {
-                isOpen = true
-                lastOpenAt = nowMs
-            }
-        } else if (!isOpen && nowMs - lastOpenAt < 400L) {
-            // Inside the attack window: a singer who just started must not be cut.
-            openStreak++
-            if (openStreak >= openAttackFrames) {
-                isOpen = true
-                lastOpenAt = nowMs
-            }
+        learnBleed(mic, expected)
+
+        if (mic > expected + openMargin) {
+            // A singer came in over the music: open immediately. Onsets matter more than
+            // smoothing — a clipped first syllable is exactly what singers notice.
+            isOpen = true
+            quietRun = 0
+            openFrames++
+            return settle(true, nowMs)
         }
-        return settle(isOpen, nowMs)
+
+        // Anything that does not clear the expected bleed is the room talking. Counting
+        // *consecutive* non-singer frames rather than comparing to a band matters: a gate
+        // that only closes "clearly below" can latch open forever when the room sits just
+        // inside the band, which is exactly how the first version behaved while the host
+        // level estimate was still ramping up.
+        quietRun++
+        openFrames = 0
+        if (quietRun >= closeAfterFrames) {
+            isOpen = false
+        }
+        return settle(isOpen && quietRun == 0, nowMs)
     }
 
     /** Immediate hard mute, e.g. when the host pauses the song. */
     fun close(nowMs: Long = 0L) {
         isOpen = false
-        openStreak = 0
-        closeStreak = 0
+        quietRun = 0
+        openFrames = 0
         lastOpenAt = nowMs
     }
 
     /** Re-open without waiting for a singer (used when the host unmutes). */
     fun reset(nowMs: Long = 0L) {
         isOpen = true
-        openStreak = 0
-        closeStreak = 0
+        quietRun = 0
         lastOpenAt = nowMs
     }
 
@@ -149,15 +158,40 @@ class MicEchoGate(
         return pass
     }
 
-    private fun learnBleed(mic: Float) {
+    /**
+     * Updates the room's bleed estimate.
+     *
+     * Two rules, and the second one matters: a **constant** level for a long time is not a
+     * singer, it is the speaker. Without it, a sustained note taught the gate that singing
+     * was "bleed", the expectation crept up to the singer's level, and the gate closed on
+     * the person mid-note. Learning from singer-classified frames is therefore slow and
+     * only allowed when the incoming level has been flat for a while.
+     */
+    private fun learnBleed(mic: Float, expected: Float) {
         if (framesSeen < LEARNING_WARMUP) return
-        // Only learn while the host is audible and the frame looks like bleed rather
-        // than a singer (i.e. below the learned expectation plus a margin).
         if (hostLevel < 0.05f) return
         val observed = mic / hostLevel
         if (observed <= 0f || observed > maxLearnableBleed) return
-        bleedRatio += (observed - bleedRatio) * bleedLearningRate
+
+        val singerLike = mic > expected + openMargin
+        val rate = if (!singerLike) {
+            bleedLearningRate
+        } else if (openFrames > STABLE_FRAMES && isStable()) {
+            bleedLearningRate * 0.1f
+        } else {
+            return
+        }
+        bleedRatio += (observed - bleedRatio) * rate
         bleedRatio = bleedRatio.coerceIn(MIN_BLEED, maxLearnableBleed)
+    }
+
+    /** True when the last few frames were flat — the signature of speaker bleed. */
+    private fun isStable(): Boolean {
+        if (levelRing.size < LEVEL_RING) return false
+        val min = levelRing.min()
+        val max = levelRing.max()
+        val mean = levelRing.average().toFloat()
+        return max - min <= mean * 0.18f
     }
 
     companion object {
@@ -166,6 +200,9 @@ class MicEchoGate(
         private const val MIN_BLEED = 0.03f
         private const val SILENCE_LEVEL = 0.02f
         private const val LEARNING_WARMUP = 8
+        private const val LEVEL_RING = 8
+        /** Frames a level must stay flat before we believe it is the speaker, not a voice. */
+        private const val STABLE_FRAMES = 40
 
         /** Linear RMS of 16-bit mono PCM, 0..1. */
         fun rms(pcm: ByteArray, length: Int = pcm.size): Float {

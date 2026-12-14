@@ -11,8 +11,8 @@ import org.junit.Test
  */
 class SearchRankerTest {
 
-    private fun video(id: String, title: String, channel: String = "Some Channel") =
-        YouTubeVideo(id, title, channel, "ch-$id")
+    private fun video(id: String, title: String, channel: String = "Some Channel", channelId: String = "ch-$id") =
+        YouTubeVideo(id, title, channel, channelId)
 
     @Test
     fun `karaoke title beats the original track`() {
@@ -91,10 +91,10 @@ class SearchRankerTest {
     fun `preferred channel is trusted`() {
         val ranked = SearchRanker.rank(
             listOf(
-                video("v1", "Yesterday Karaoke", "Other"),
-                video("v2", "Yesterday", "Mine")
+                video("v1", "Yesterday Karaoke", "Other", "ch-other"),
+                video("v2", "Yesterday", "Mine", "ch-mine")
             ),
-            preferredChannels = setOf("ch-v2"),
+            preferredChannels = setOf("ch-mine"),
             query = "yesterday"
         )
         assertEquals("v2", ranked.first().videoId)

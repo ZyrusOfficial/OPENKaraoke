@@ -101,4 +101,34 @@ class MicEchoGateTest {
         val level = MicEchoGate.rms(pcm)
         assertTrue("level was $level", level in 0.005f..0.05f)
     }
+
+    @Test
+    fun `a cold start with steady bleed never latches open`() {
+        // Regression: the first version compared against a band and could latch open
+        // while the host-level estimate was still ramping, which is precisely a howl.
+        val gate = gate()
+        val passes = (0 until 200).map { gate.shouldPass(micLevel = 0.22f, hostLevel = 0.8f, nowMs = it * 20L) }
+        assertFalse("bleed must not be transmitted after warm-up", passes.drop(60).any { it })
+    }
+
+    @Test
+    fun `the gate closes again when the singer stops`() {
+        val gate = gate()
+        gate.warm(hostLevel = 0.8f, micLevel = 0.2f)
+        assertTrue(gate.shouldPass(micLevel = 0.6f, hostLevel = 0.8f, nowMs = 5_000))
+        val after = (0 until 6).map { gate.shouldPass(micLevel = 0.2f, hostLevel = 0.8f, nowMs = 5_100L + it) }
+        assertFalse("back to bleed levels, the gate must shut", after.last())
+    }
+
+    @Test
+    fun `a sustained note is not learned away`() {
+        // Regression: a long note used to be averaged into the bleed estimate, after which
+        // the gate closed on the singer mid-phrase.
+        val gate = gate()
+        gate.warm(hostLevel = 0.8f, micLevel = 0.2f)
+        val passes = (0 until 120).map { i ->
+            gate.shouldPass(micLevel = 0.5f, hostLevel = 0.8f, nowMs = 10_000L + i * 20)
+        }
+        assertTrue("a held note must stay open", passes.takeLast(60).all { it })
+    }
 }

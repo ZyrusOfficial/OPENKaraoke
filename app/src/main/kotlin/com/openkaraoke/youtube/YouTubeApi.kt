@@ -346,7 +346,10 @@ object SearchRanker {
         if (karaokeMarkers.any { title.contains(it) }) score += 3
         if (softMarkers.any { title.contains(it) }) score -= 1
         if (noiseMarkers.any { title.contains(it) }) score -= 3
-        if (preferredChannels.contains(video.channelId)) score += 3
+        // Explicit user trust outranks the automatic "karaoke" keyword: if the host told
+        // us a channel is good, its plain upload is more useful than a stranger's
+        // karaoke-adjacent title. One point is enough to break that tie.
+        if (preferredChannels.contains(video.channelId)) score += 4
 
         // A channel that calls itself karaoke is a strong hint on its own.
         if (channel.contains("karaoke") || channel.contains("sing")) score += 1
