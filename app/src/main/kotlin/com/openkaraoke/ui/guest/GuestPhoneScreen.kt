@@ -572,8 +572,8 @@ private fun ControlsTab(
                         }
                     }
                     Text(
-                        text = "The host controls play, pause and skip. "Ask for next" sends " +
-                            "a request that the host approves.",
+                        text = "The host controls play, pause and skip. " +
+                            "\"Ask for next\" sends a request the host approves.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

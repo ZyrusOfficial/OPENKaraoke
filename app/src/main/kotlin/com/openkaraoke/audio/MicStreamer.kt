@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AudioEffect
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import kotlin.math.sqrt
@@ -170,15 +171,13 @@ class MicStreamer(
         val session = record.audioSessionId
         // AEC first: it must see the unmodified signal path.
         echoCanceler = if (AcousticEchoCanceler.isAvailable()) {
-            runCatching {
-                AcousticEchoCanceler.create(session)?.apply { enabled = true }
-            }.getOrNull()?.takeIf { enabled && hasControl() }
+            val canceler = runCatching { AcousticEchoCanceler.create(session) }.getOrNull()
+            if (canceler != null && enableVerified(canceler)) canceler else null
         } else null
 
         noiseSuppressor = if (NoiseSuppressor.isAvailable()) {
-            runCatching {
-                NoiseSuppressor.create(session)?.apply { enabled = true }
-            }.getOrNull()?.takeIf { enabled && hasControl() }
+            val suppressor = runCatching { NoiseSuppressor.create(session) }.getOrNull()
+            if (suppressor != null && enableVerified(suppressor)) suppressor else null
         } else null
 
         // Deliberately not enabled: AGC pumps a loud room and flattens the dynamics the
@@ -192,6 +191,23 @@ class MicStreamer(
             noiseSuppressor = noiseSuppressor != null,
             gainControl = false
         )
+    }
+
+    /**
+     * Turns an audio effect on and checks it was accepted.
+     *
+     * `AudioEffect.setEnabled` returns a status code and `enabled` is a Kotlin property
+     * that resolves to `getEnabled()`; more importantly a HAL is free to *refuse* the
+     * effect with {@code ERROR_INVALID_OPERATION}. Trusting `create()` alone is how the
+     * old code reported "echo cancellation on" on phones where it was doing nothing.
+     */
+    private fun enableVerified(effect: AudioEffect): Boolean {
+        return try {
+            effect.enabled = true
+            effect.hasControl() && effect.enabled
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun startReading(record: AudioRecord) {

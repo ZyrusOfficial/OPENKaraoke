@@ -75,7 +75,13 @@ class YouTubeApi(private val apiKey: String) {
                     }.getOrNull()
                     throw RuntimeException(apiMsg ?: "YouTube API error: ${response.code}")
                 }
-                parseSearchResponse(body, preferredChannels)
+                // Re-rank with the query as well: relevance is the strongest signal we
+                // have, and the parser alone does not know what was asked for.
+                SearchRanker.rank(
+                    parseSearchResponse(body, preferredChannels),
+                    preferredChannels,
+                    query = trimmed
+                )
             } finally {
                 response.close()
             }
@@ -113,7 +119,9 @@ class YouTubeApi(private val apiKey: String) {
             )
         }
 
-        return SearchRanker.rank(videos, preferredChannels, query = trimmed)
+        // `trimmed` lives in search(); the parser only has the body, so rank without
+        // query context here and let search() re-rank with the query.
+        return SearchRanker.rank(videos, preferredChannels)
     }
 
     /**

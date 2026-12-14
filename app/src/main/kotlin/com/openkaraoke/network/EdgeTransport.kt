@@ -3,7 +3,6 @@ package com.openkaraoke.network
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.ChannelResult
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -125,20 +124,20 @@ class EdgeTransport(
     fun send(frame: ByteArray): Boolean {
         if (closed) return false
         ensureWriter()
-        if (control.trySend(frame) is ChannelResult.Success) return true
+        if (control.trySend(frame).isSuccess) return true
         control.tryReceive()
-        return control.trySend(frame) is ChannelResult.Success
+        return control.trySend(frame).isSuccess
     }
 
     /** Queues a microphone frame, dropping the oldest if the writer is behind. */
     fun sendAudio(frame: ByteArray): Boolean {
         if (closed) return false
         ensureWriter()
-        if (audio.trySend(frame) is ChannelResult.Success) return true
+        if (audio.trySend(frame).isSuccess) return true
         // Conflate: drop the stale frame, keep the fresh one.
         audio.tryReceive()
         audioDropped++
-        return audio.trySend(frame) is ChannelResult.Success
+        return audio.trySend(frame).isSuccess
     }
 
     /** Sends a zero-length keep-alive so idle NAT/Wi-Fi does not drop the socket. */

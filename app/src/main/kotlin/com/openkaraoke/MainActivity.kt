@@ -295,11 +295,6 @@ class MainActivity : ComponentActivity() {
                             val state = AppContainer.getRoomManager().togglePlayPause()
                             broadcastState(state)
                         },
-                        onSkip = {
-                            pendingNextRequester = null
-                            val state = AppContainer.getRoomManager().skipOrNext()
-                            broadcastState(state)
-                        },
                         onVolumeChanged = { level ->
                             val state = AppContainer.getRoomManager().setVolume(level)
                             AppContainer.getAudioPlayer(activity).setVolume(state.volume)
@@ -497,16 +492,14 @@ class MainActivity : ComponentActivity() {
                                 guestClient?.send(ClientToHost.AddSong(song, guestId))
                             },
                             onToggleMic = { toggleGuestMic() },
-                            onPlayPause = {
-                                guestClient?.send(ClientToHost.PlayPause(guestId))
-                            },
+                            // The guest UI no longer offers transport controls; the host
+                            // owns them (docs/AUDIT.md B6). Kept wired for the preview
+                            // callbacks that still exist in the Compose signature.
+                            onPlayPause = {},
                             onSkip = {
-                                guestClient?.send(ClientToHost.Skip(guestId))
+                                guestClient?.send(ClientToHost.NextRequest(guestId))
                             },
-                            onVolumeChanged = { level ->
-                                guestRoomState = guestRoomState.copy(volume = level.coerceIn(0f, 1f))
-                                guestClient?.send(ClientToHost.SetVolume(level, guestId))
-                            },
+                            onVolumeChanged = {},
                             onLeaveRoom = {
                                 disconnectGuest()
                             }
