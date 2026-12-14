@@ -90,8 +90,6 @@ class RoomManagerTest {
         assertEquals(1f, rm.setVolume(1.8f).volume, 0.001f)
         assertEquals(0.45f, rm.setVolume(0.45f).volume, 0.001f)
     }
-}
-
     // ---- next-request authority: identity, not display names -------------------------
 
     @Test
@@ -190,3 +188,4 @@ class RoomManagerTest {
         assertNull("nothing is playing, so nothing advanced", afterSkip.lastAdvance)
         assertNull(afterSkip.currentSong)
     }
+}
