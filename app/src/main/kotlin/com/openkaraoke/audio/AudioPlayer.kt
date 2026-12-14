@@ -48,6 +48,7 @@ class AudioPlayer(private val context: Context) {
     /** True when the host has muted guest microphones. */
     @Volatile
     var guestPathMuted: Boolean = false
+        private set
 
     /** Level of what the host is currently emitting (backing track + guests), 0..1. */
     @Volatile
@@ -109,8 +110,12 @@ class AudioPlayer(private val context: Context) {
         hostOutputLevel = level.coerceIn(0f, 1f)
     }
 
-    /** Mutes/unmutes guest microphones at the host, independent of each guest's toggle. */
-    fun setGuestPathMuted(muted: Boolean) {
+    /**
+     * Mutes/unmutes guest microphones at the host, independent of each guest's toggle.
+     * Named `muteGuestPath` because a `guestPathMuted` property already generates a
+     * `setGuestPathMuted` on the JVM.
+     */
+    fun muteGuestPath(muted: Boolean) {
         guestPathMuted = muted
         if (muted) {
             queue.clear()

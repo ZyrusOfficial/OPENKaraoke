@@ -243,7 +243,7 @@ class MainActivity : ComponentActivity() {
                         onToggleGuestMics = {
                             val state = AppContainer.getRoomManager().toggleGuestMicMuted()
                             AppContainer.getAudioPlayer(applicationContext)
-                                .setGuestPathMuted(state.guestMicMuted)
+                                .muteGuestPath(state.guestMicMuted)
                             broadcastState(state)
                         },
                         onSkip = {
