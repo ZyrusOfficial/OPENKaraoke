@@ -28,12 +28,18 @@ class RoomManager(
     )
     val state: StateFlow<RoomState> = _state.asStateFlow()
 
-    fun updateHostInfo(hostIp: String, hostPort: Int, hasYouTubeApiKey: Boolean): RoomState = synchronized(lock) {
+    fun updateHostInfo(
+        hostIp: String,
+        hostPort: Int,
+        hasYouTubeApiKey: Boolean,
+        roomToken: String = _state.value.roomToken
+    ): RoomState = synchronized(lock) {
         updateState {
             copy(
                 hostIp = hostIp,
                 hostPort = hostPort,
-                hasYouTubeApiKey = hasYouTubeApiKey
+                hasYouTubeApiKey = hasYouTubeApiKey,
+                roomToken = roomToken
             )
         }
     }
@@ -53,6 +59,31 @@ class RoomManager(
                 guests + Guest(id = cleanId, name = cleanName)
             }
             copy(guests = updatedGuests)
+        }
+    }
+
+    /**
+     * Re-binds a guest that reconnected on a new socket without disturbing its position.
+     *
+     * A reconnect must not look like "a new person joined": the queue is untouched, the
+     * name is refreshed, and the mic state is reset (the old capture died with the socket).
+     */
+    fun reconnectGuest(clientId: String, guestId: String, guestName: String): RoomState = synchronized(lock) {
+        clientToGuestId[clientId] = guestId
+        updateState {
+            val known = guests.any { it.id == guestId }
+            val updated = if (!known) {
+                guests + Guest(id = guestId, name = guestName.trim().ifEmpty { "Guest" })
+            } else {
+                guests.map {
+                    if (it.id == guestId) {
+                        it.copy(name = guestName.trim().ifEmpty { it.name }, isMicOn = false)
+                    } else {
+                        it
+                    }
+                }
+            }
+            copy(guests = updated)
         }
     }
 
@@ -188,8 +219,10 @@ class RoomManager(
 
     fun setMicState(guestId: String, isOn: Boolean): RoomState = synchronized(lock) {
         updateState {
+            // A guest cannot go live while the host has muted the room.
+            val requested = isOn && !guestMicMuted
             val updatedGuests = guests.map { guest ->
-                if (guest.id == guestId) guest.copy(isMicOn = isOn) else guest
+                if (guest.id == guestId) guest.copy(isMicOn = requested) else guest
             }
             copy(guests = updatedGuests)
         }
@@ -207,6 +240,29 @@ class RoomManager(
         updateState { copy(showStatus = !showStatus) }
     }
 
+    /**
+     * Room-wide mute of guest microphones at the host output. Each guest keeps its own
+     * toggle; this is the panic button when the room starts feeding back.
+     */
+    fun setGuestMicMuted(muted: Boolean): RoomState = synchronized(lock) {
+        updateState {
+            copy(
+                guestMicMuted = muted,
+                guests = if (muted) guests.map { it.copy(isMicOn = false) } else guests
+            )
+        }
+    }
+
+    fun toggleGuestMicMuted(): RoomState = synchronized(lock) {
+        val muted = !_state.value.guestMicMuted
+        updateState {
+            copy(
+                guestMicMuted = muted,
+                guests = if (muted) guests.map { it.copy(isMicOn = false) } else guests
+            )
+        }
+    }
+
     fun toggleQrVisible(): RoomState = synchronized(lock) {
         updateState { copy(qrVisible = !qrVisible) }
     }
@@ -219,7 +275,8 @@ class RoomManager(
             hostName = current.hostName,
             hostIp = current.hostIp,
             hostPort = current.hostPort,
-            hasYouTubeApiKey = current.hasYouTubeApiKey
+            hasYouTubeApiKey = current.hasYouTubeApiKey,
+            roomToken = current.roomToken
         )
         _state.value = fresh
         fresh

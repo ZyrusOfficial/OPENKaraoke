@@ -113,7 +113,7 @@ class YouTubeApi(private val apiKey: String) {
             )
         }
 
-        return SearchRanker.rank(videos, preferredChannels)
+        return SearchRanker.rank(videos, preferredChannels, query = trimmed)
     }
 
     /**
@@ -138,12 +138,19 @@ class YouTubeApi(private val apiKey: String) {
             "$baseTitle karaoke version"
         )
 
-        val seen = mutableSetOf(song.videoId)
+        val seenIds = mutableSetOf(song.videoId)
+        val seenTitles = mutableSetOf(normaliseTitle(song.title))
         val candidates = mutableListOf<YouTubeVideo>()
         for (query in queries) {
             val results = runCatching { search(query, maxResults = maxResults) }.getOrDefault(emptyList())
             for (video in results) {
-                if (seen.add(video.videoId)) candidates.add(video)
+                // The old check only compared ids, so three uploads of the *same*
+                // arrangement could fill the ladder and all fail the same way.
+                val titleKey = normaliseTitle(video.title)
+                if (!seenIds.add(video.videoId)) continue
+                if (!seenTitles.add(titleKey)) continue
+                if (NOISE_TITLE.containsMatchIn(video.title)) continue
+                candidates += video
             }
             if (candidates.size >= 3) break
         }
@@ -174,10 +181,22 @@ class YouTubeApi(private val apiKey: String) {
         }
     }
 
+    private fun normaliseTitle(title: String): String =
+        title.lowercase()
+            .replace(Regex("[\\s\\p{Punct}]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
     fun videoUrl(videoId: String): String = "https://www.youtube.com/watch?v=$videoId"
     fun embedUrl(videoId: String): String = "https://www.youtube.com/embed/$videoId?enablejsapi=1&origin=*"
 
     companion object {
+        /** Titles that are never a usable backing track, whatever the ranker says. */
+        private val NOISE_TITLE = Regex(
+            "\\b(reaction|review|tutorial|lesson|8d audio|nightcore|slowed|1 hour|10 hours)\\b",
+            RegexOption.IGNORE_CASE
+        )
+
         private val YOUTUBE_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
         private val URL_REGEX = Regex(
             "(?:youtube\\.com/(?:watch\\?.*v=|embed/|shorts/|live/)|youtu\\.be/)([A-Za-z0-9_-]{11})"
@@ -253,19 +272,81 @@ data class YouTubeVideo(
 
 /**
  * Pure search-ranking logic, extracted for unit testing without Android dependencies.
+ *
+ * The old ranker only asked "is the literal word karaoke in the title", so
+ * "Bohemian Rhapsody (8D Audio)", "Bohemian Rhapsody - cover by x" and
+ * "Bohemian Rhapsody karaoke" all tied whenever the API order obliged, and a query like
+ * "queen bohemian" could surface a Queen documentary. Ordering must also be **stable**:
+ * equal scores keep the API's own relevance order, which YouTube computed with much more
+ * signal than we have.
+ *
+ * Score = query relevance + karaoke-ness + channel trust − noise penalties.
  */
 object SearchRanker {
+
+    /** Words that mean "this is the track without the original vocals". */
+    private val karaokeMarkers = listOf(
+        "karaoke", "#karaoke", "instrumental", "backing track", "minus one",
+        "sing along", "sing-along", "off vocal", "no vocals", "lyrics"
+    )
+
+    /** Words that mean "this is not what a singer wants", or is a degraded copy. */
+    private val noiseMarkers = listOf(
+        "reaction", "review", "tutorial", "lesson", "how to play", "guitar tab",
+        "8d audio", "slowed", "reverb", "nightcore", "bass boosted", "1 hour",
+        "10 hours", "loop", "remix", "mashup", "sped up", "live at", "concert"
+    )
+
+    /** Weak signal: often right, sometimes a different arrangement of the song. */
+    private val softMarkers = listOf("cover", "acoustic", "piano version", "demo")
+
     fun rank(
         videos: List<YouTubeVideo>,
-        preferredChannels: Set<String> = emptySet()
+        preferredChannels: Set<String> = emptySet(),
+        query: String = ""
     ): List<YouTubeVideo> {
-        return videos.sortedWith(
-            compareBy<YouTubeVideo> {
-                if (preferredChannels.contains(it.channelId)) 0 else 1
-            }.thenBy {
-                val titleLower = it.title.lowercase()
-                if (titleLower.contains("karaoke") || titleLower.contains("#karaoke")) 0 else 1
-            }
-        )
+        if (videos.isEmpty()) return videos
+        val queryTokens = normalise(query).split(' ').filter { it.length > 2 }
+        // withIndex keeps the original API order as the final, stable tie-break.
+        return videos.withIndex()
+            .sortedWith(
+                compareByDescending<IndexedValue<YouTubeVideo>> {
+                    score(it.value, queryTokens, preferredChannels)
+                }.thenBy { it.index }
+            )
+            .map { it.value }
     }
+
+    /** Exposed for tests: the exact score a result would sort by. */
+    fun score(
+        video: YouTubeVideo,
+        queryTokens: List<String>,
+        preferredChannels: Set<String> = emptySet()
+    ): Int {
+        val title = normalise(video.title)
+        val channel = normalise(video.channel)
+        var score = 0
+
+        if (queryTokens.isNotEmpty()) {
+            val joined = queryTokens.joinToString(" ")
+            if (title.contains(joined)) score += 4
+            val matched = queryTokens.count { token -> title.contains(token) ||
+                channel.contains(token) }
+            score += matched * 2
+            if (title.startsWith(queryTokens.first())) score += 1
+        }
+        if (karaokeMarkers.any { title.contains(it) }) score += 3
+        if (softMarkers.any { title.contains(it) }) score -= 1
+        if (noiseMarkers.any { title.contains(it) }) score -= 3
+        if (preferredChannels.contains(video.channelId)) score += 3
+
+        // A channel that calls itself karaoke is a strong hint on its own.
+        if (channel.contains("karaoke") || channel.contains("sing")) score += 1
+        return score
+    }
+
+    private fun normalise(text: String): String =
+        text.lowercase()
+            .replace(Regex("[\\s\\p{Punct}]+"), " ")
+            .trim()
 }

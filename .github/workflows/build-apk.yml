@@ -44,6 +44,24 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          chmod +x ./gradlew
+          # Tests are a gate, not an afterthought: the previous workflow ran them with
+          # `continue-on-error`, so a broken rule could ship in a "successful" build.
+          ./gradlew :app:testDebugUnitTest --no-daemon 2>&1 | tee /tmp/test.log
+
+      - name: Publish test results to job summary
+        if: always()
+        run: |
+          {
+            echo '## unit tests'
+            echo '```'
+            grep -E "(tests? (completed|failed)|> Task :app:test|FAILED|BUILD)" /tmp/test.log | tail -n 40 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Build debug APK
         run: |
           set -o pipefail
@@ -65,13 +83,6 @@ jobs:
             tail -n 120 /tmp/build.log || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Run unit tests
-        if: always()
-        continue-on-error: true
-        run: |
-          chmod +x ./gradlew
-          ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Report build log as a commit comment
         if: always()
@@ -138,6 +149,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: unit-test-report
-          path: app/build/reports/tests/testDebugUnitTest
+          path: |
+            app/build/reports/tests/testDebugUnitTest
+            app/build/test-results/testDebugUnitTest
           if-no-files-found: ignore
           retention-days: 7

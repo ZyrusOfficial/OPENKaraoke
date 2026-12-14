@@ -63,7 +63,10 @@ fun TvScreen(
     forceStatusVisible: Boolean = false
 ) {
     val hostIp = roomState.hostIp.ifBlank { "0.0.0.0" }
-    val qrData = "http://$hostIp:${roomState.hostPort}/join"
+    // The token in the query string is what makes a second host on the same Wi-Fi
+    // unambiguous: a guest scanning this code lands in *this* room or is told why not.
+    val qrData = "http://$hostIp:${roomState.hostPort}/join" +
+        if (roomState.roomToken.isNotBlank()) "?room=${roomState.roomToken}" else ""
     val currentSong = roomState.currentSong
     val playing = currentSong != null && !roomState.playbackFailed
 

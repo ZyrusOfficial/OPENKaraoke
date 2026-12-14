@@ -486,7 +486,10 @@ private fun buildIframeHtml(videoId: String, host: String, autoplay: Boolean): S
         append("enablejsapi=1")
         append("&playsinline=1&controls=0&rel=0&modestbranding=1&iv_load_policy=3&fs=0")
         append("&origin=https%3A%2F%2Fopenkaraoke.app")
-        if (autoplay) append("&autoplay=1&mute=0")
+        // NOTE: no `mute` parameter. WebKit historically refuses the whole autoplay
+        // attribute set when `mute` is present with a non-1 value, so `&mute=0` could
+        // stop mode 2 from ever starting. Unmuted autoplay is fine after a user gesture.
+        if (autoplay) append("&autoplay=1")
     }
     return """
         <!DOCTYPE html>
@@ -529,7 +532,9 @@ private fun buildIframeHtml(videoId: String, host: String, autoplay: Boolean): S
                     playing = play;
                     send(play ? 'playVideo' : 'pauseVideo');
                 };
-                window.setPlayerVolume = function () { /* no-op outside the JS API */ };
+                // Modes 2/3 drive the player over postMessage; volume must go the same
+                // way or the host's slider silently does nothing on the fallback paths.
+                window.setPlayerVolume = function (v) { send('setVolume', [v]); };
 
                 window.addEventListener('message', function (e) {
                     if (e.origin !== origin) return;

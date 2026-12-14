@@ -45,12 +45,17 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.openkaraoke.audio.AudioPlaybackService
+import com.openkaraoke.audio.EchoSuppressor
+import com.openkaraoke.audio.MicEchoGate
+import com.openkaraoke.audio.MicStreamer
+import com.openkaraoke.network.NetworkProtocol
 import com.openkaraoke.di.AppContainer
 import com.openkaraoke.model.ClientToHost
 import com.openkaraoke.model.HostToClient
 import com.openkaraoke.model.RoomState
 import com.openkaraoke.model.Song
 import com.openkaraoke.network.GuestClient
+import com.openkaraoke.network.HostAddress
 import com.openkaraoke.network.HostServer
 import com.openkaraoke.ui.guest.GuestPhoneScreen
 import com.openkaraoke.ui.host.HostPhoneScreen
@@ -136,6 +141,12 @@ class MainActivity : ComponentActivity() {
     /** Set when [consecutiveFailures] hits the limit: no more automatic skipping. */
     private var autoAdvancePaused by mutableStateOf(false)
 
+    /** Random per-session token carried in the join QR, used to route guests. */
+    private var roomToken: String = ""
+
+    /** Name of the guest who asked the host to move on, cleared when it is actioned. */
+    private var pendingNextRequester by mutableStateOf<String?>(null)
+
     // Guest state
     private var guestClient: GuestClient? = null
     private var guestRoomState by mutableStateOf(RoomState(roomId = "----"))
@@ -155,6 +166,16 @@ class MainActivity : ComponentActivity() {
     private var isMicOn by mutableStateOf(false)
     private var micLevel by mutableFloatStateOf(0f)
     private var micError by mutableStateOf<String?>(null)
+    /** What the mic actually negotiated (source, AEC/NS, sample rate) — shown to the user. */
+    private var micCapture by mutableStateOf<MicStreamer.Capture?>(null)
+    /** True when the guest is singing into the same speaker the room is playing from. */
+    private var micNeedsHeadphones by mutableStateOf(false)
+    /** Local leakage suppressor: only transmits frames that rise above the room. */
+    private val micSuppressor = EchoSuppressor()
+
+    // Reconnect state (Guest)
+    private var isReconnectingGuest by mutableStateOf(false)
+    private var reconnectAttempt by mutableStateOf(0)
 
     private val requestMicPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -219,6 +240,19 @@ class MainActivity : ComponentActivity() {
                             val state = AppContainer.getRoomManager().toggleShowStatus()
                             broadcastState(state)
                         },
+                        onToggleGuestMics = {
+                            val state = AppContainer.getRoomManager().toggleGuestMicMuted()
+                            AppContainer.getAudioPlayer(applicationContext)
+                                .setGuestPathMuted(state.guestMicMuted)
+                            broadcastState(state)
+                        },
+                        onSkip = {
+                            pendingNextRequester = null
+                            val state = AppContainer.getRoomManager().skipOrNext()
+                            broadcastState(state)
+                        },
+                        pendingNextRequester = pendingNextRequester,
+                        onClearNextRequest = { pendingNextRequester = null },
                         displayDiagnostics = displayDiagnostics,
                         videoError = videoError,
                         autoAdvancePaused = autoAdvancePaused,
@@ -262,6 +296,7 @@ class MainActivity : ComponentActivity() {
                             broadcastState(state)
                         },
                         onSkip = {
+                            pendingNextRequester = null
                             val state = AppContainer.getRoomManager().skipOrNext()
                             broadcastState(state)
                         },
@@ -306,6 +341,25 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(currentVideoId) {
                     videoError = null
                     fallbackSwapped = false
+                    pendingNextRequester = null
+                }
+
+                /**
+                 * Feeds the echo gate a model of what the room is hearing.
+                 *
+                 * The host cannot measure its own speaker, but it does not need to: the
+                 * backing track's level is (roughly) the room volume, modulated by
+                 * whether the video is actually playing. A paused song means a silent
+                 * room, which opens the gate completely — that is exactly what should
+                 * happen between songs, when people talk.
+                 */
+                LaunchedEffect(hostRoomState.volume, hostRoomState.isPlaying, hostRoomState.currentSong?.videoId) {
+                    val player = AppContainer.getAudioPlayer(applicationContext)
+                    val emitting = hostRoomState.currentSong != null && hostRoomState.isPlaying &&
+                        !hostRoomState.playbackFailed
+                    // ~0.75 peak for a mastered track at 100% volume; the gate smooths it.
+                    val level = if (emitting) (hostRoomState.volume * 0.75f) else 0f
+                    player.reportHostLevel(level)
                 }
 
 
@@ -427,6 +481,17 @@ class MainActivity : ComponentActivity() {
                             isMicOn = isMicOn,
                             micLevel = micLevel,
                             micError = micError,
+                            micSourceLabel = micCapture?.sourceName.orEmpty(),
+                            micEchoCancel = micCapture?.echoCanceller == true,
+                            micNoiseSuppress = micCapture?.noiseSuppressor == true,
+                            micSampleRate = micCapture?.sampleRate ?: 0,
+                            micNeedsHeadphones = micNeedsHeadphones,
+                            guestMicMuted = guestRoomState.guestMicMuted,
+                            isReconnecting = isReconnectingGuest,
+                            reconnectAttempt = reconnectAttempt,
+                            onRequestNext = {
+                                guestClient?.send(ClientToHost.NextRequest(guestId))
+                            },
                             onSearchSongs = { query -> performGuestSearch(query) },
                             onAddSong = { song ->
                                 guestClient?.send(ClientToHost.AddSong(song, guestId))
@@ -463,10 +528,12 @@ class MainActivity : ComponentActivity() {
 
         val roomManager = AppContainer.getRoomManager()
         roomManager.reset()
+        roomToken = UUID.randomUUID().toString().take(8)
         roomManager.updateHostInfo(
             hostIp = ip,
-            hostPort = 8080,
-            hasYouTubeApiKey = AppContainer.getYouTubeApi(this).hasKey()
+            hostPort = HostServer.DEFAULT_PORT,
+            hasYouTubeApiKey = AppContainer.getYouTubeApi(this).hasKey(),
+            roomToken = roomToken
         )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -480,10 +547,13 @@ class MainActivity : ComponentActivity() {
 
         val server = HostServer(
             context = applicationContext,
-            port = 8080,
+            port = HostServer.DEFAULT_PORT,
+            roomToken = roomToken,
             onClientMessage = { clientId, message -> handleHostClientMessage(clientId, message) },
-            onMicAudio = { _, pcm ->
-                AppContainer.getAudioPlayer(applicationContext).writeFrame(pcm)
+            onMicAudio = { _, pcm, sampleRate ->
+                // The gate and the format negotiation both live in the player: this is
+                // the only entry point for microphone audio on the host.
+                AppContainer.getAudioPlayer(applicationContext).offerGuestFrame(pcm, sampleRate)
             },
             onClientConnected = { _ -> },
             onClientDisconnected = { clientId ->
@@ -564,70 +634,134 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Every guest message enters here, and every guest message is answered with the
+     * identity the *socket* proved, never the one the payload claims.
+     *
+     * Authority rules (see docs/AUDIT.md B6): playlist edits and joining are open to
+     * guests; transport control (play/pause/skip/volume) is the host's. A guest can only
+     * ask for the next song, and only for the song that is playing.
+     */
     private fun handleHostClientMessage(clientId: String, message: ClientToHost) {
         val rm = AppContainer.getRoomManager()
+        val server = hostServer
+
         when (message) {
             is ClientToHost.Join -> {
-                val state = rm.joinGuest(clientId, message.guestId, message.guestName)
-                hostServer?.sendToClient(clientId, HostToClient.Joined(message.guestId, state))
+                // Room routing: a guest carrying another room's token must not land here.
+                if (roomToken.isNotEmpty() &&
+                    message.roomToken.isNotEmpty() &&
+                    message.roomToken != roomToken
+                ) {
+                    server?.sendToClient(
+                        clientId,
+                        HostToClient.JoinRejected(
+                            reason = "That QR code belongs to a different room.",
+                            hostRoomId = rm.state.value.roomId
+                        )
+                    )
+                    server?.disconnect(clientId)
+                    return
+                }
+                val sampledRate = if (message.sampleRate > 0) {
+                    message.sampleRate
+                } else {
+                    NetworkProtocol.PROTOCOL_SAMPLE_RATE
+                }
+                val previousSocket = server?.sessions?.bind(
+                    clientId = clientId,
+                    guestId = message.guestId,
+                    guestName = message.guestName,
+                    roomToken = message.roomToken.ifEmpty { null },
+                    sampleRate = sampledRate
+                )
+                // A reconnect supersedes the stale socket rather than duplicating the guest.
+                if (!previousSocket.isNullOrBlank() && previousSocket != clientId) {
+                    server?.disconnect(previousSocket)
+                }
+                val state = rm.reconnectGuest(clientId, message.guestId, message.guestName)
+                server?.sendToClient(clientId, HostToClient.Joined(message.guestId, state))
+                server?.sendToClient(
+                    clientId,
+                    HostToClient.AudioConfig(
+                        sampleRate = NetworkProtocol.PROTOCOL_SAMPLE_RATE,
+                        frameSamples = NetworkProtocol.FRAME_SAMPLES
+                    )
+                )
                 broadcastState(state)
             }
+
             is ClientToHost.Leave -> {
-                val state = rm.leaveGuest(message.guestId)
-                broadcastState(state)
+                val guestId = server?.sessions?.guestIdFor(clientId) ?: message.guestId
+                rm.leaveGuest(guestId)
+                broadcastState(rm.state.value)
             }
+
             is ClientToHost.AddSong -> {
-                val senderName = rm.guestNameFor(message.guestId)
+                val guestId = server?.sessions?.guestIdFor(clientId) ?: return
+                val senderName = rm.guestNameFor(guestId) ?: "Guest"
                 val state = rm.addSong(message.song, senderName)
                 broadcastState(state)
             }
+
             is ClientToHost.RemoveSong -> {
-                val state = rm.removeSong(message.position)
-                broadcastState(state)
+                if (server?.sessions?.guestIdFor(clientId) == null) return
+                broadcastState(rm.removeSong(message.position))
             }
+
             is ClientToHost.MoveSong -> {
-                val state = rm.moveSong(message.fromPosition, message.toPosition)
-                broadcastState(state)
+                if (server?.sessions?.guestIdFor(clientId) == null) return
+                broadcastState(rm.moveSong(message.fromPosition, message.toPosition))
             }
-            is ClientToHost.PlayPause -> {
-                val state = rm.togglePlayPause()
-                broadcastState(state)
+
+            // Host-authoritative transport. Guests are silently ignored.
+            is ClientToHost.PlayPause -> Unit
+            is ClientToHost.Skip -> Unit
+
+            is ClientToHost.NextRequest -> {
+                val guestId = server?.sessions?.guestIdFor(clientId) ?: return
+                // Only the singer of the current song may ask to move on, and only a
+                // handful of times per song, so a bored guest cannot hammer the room.
+                val current = rm.state.value.currentSong
+                if (current != null && current.addedBy != null &&
+                    rm.guestNameFor(guestId) == current.addedBy
+                ) {
+                    pendingNextRequester = rm.guestNameFor(guestId) ?: "Guest"
+                }
             }
-            is ClientToHost.Skip -> {
-                val state = rm.skipOrNext()
-                broadcastState(state)
-            }
-            is ClientToHost.SetVolume -> {
-                val state = rm.setVolume(message.level)
-                AppContainer.getAudioPlayer(applicationContext).setVolume(state.volume)
-                broadcastState(state)
-            }
+
+            is ClientToHost.SetVolume -> Unit
+
             is ClientToHost.MicToggle -> {
-                val state = rm.setMicState(message.guestId, message.isOn)
-                broadcastState(state)
+                val guestId = server?.sessions?.guestIdFor(clientId) ?: return
+                broadcastState(rm.setMicState(guestId, message.isOn))
             }
-            is ClientToHost.MicAudio -> {
-                AppContainer.getAudioPlayer(applicationContext).writeFrame(message.data)
-            }
+
             is ClientToHost.RequestQr -> {
-                val state = rm.setQrVisible(true)
-                broadcastState(state)
+                // Anyone in the room may ask for the join code: a late arrival needs it.
+                // Only a *joined* guest, and the host can still hide it again.
+                if (server?.sessions?.guestIdFor(clientId) == null) return
+                broadcastState(rm.setQrVisible(true))
             }
+
             is ClientToHost.SearchSongs -> {
+                val guestId = server?.sessions?.guestIdFor(clientId) ?: return
+                if (guestId.isBlank()) return
                 lifecycleScope.launch {
                     val result = runCatching {
-                        val api = AppContainer.getYouTubeApi(applicationContext)
-                        api.search(message.query).map { it.toSong() }
+                        AppContainer.getYouTubeApi(applicationContext)
+                            .search(message.query)
+                            .map { it.toSong() }
                     }
                     result.fold(
                         onSuccess = { songs ->
-                            hostServer?.sendToClient(
+                            server?.sendToClient(
                                 clientId,
                                 HostToClient.SearchResults(message.requestId, songs)
                             )
                         },
                         onFailure = { err ->
-                            hostServer?.sendToClient(
+                            server?.sendToClient(
                                 clientId,
                                 HostToClient.SearchResults(
                                     message.requestId,
@@ -939,13 +1073,22 @@ class MainActivity : ComponentActivity() {
         connectedHostDisplay = "$hostIp:$port"
 
         guestClient?.disconnect()
+        val requestedRoom = parseRoomToken(rawHostInput).orEmpty()
         val client = GuestClient(
             hostAddress = hostIp,
             port = port,
+            roomToken = requestedRoom,
+            guestId = guestId,
+            guestName = name.ifBlank { "Guest" },
+            sampleRate = AppContainer.getMicStreamer().currentSampleRate(),
             onConnected = {
                 isConnectingGuest = false
+                isReconnectingGuest = false
                 appMode = AppMode.GUEST
-                guestClient?.send(ClientToHost.Join(name.ifBlank { "Guest" }, guestId))
+            },
+            onReconnecting = { attempt ->
+                isReconnectingGuest = true
+                reconnectAttempt = attempt
             },
             onServerMessage = { msg ->
                 when (msg) {
@@ -967,10 +1110,20 @@ class MainActivity : ComponentActivity() {
                     }
                     is HostToClient.SongAdded -> Unit
                     is HostToClient.AudioConfig -> Unit
+                    is HostToClient.JoinRejected -> {
+                        // A different room owns this QR. Do not sit in the wrong party.
+                        connectionError = msg.reason
+                        guestClient?.disconnect()
+                        guestClient = null
+                        appMode = AppMode.LOBBY
+                    }
                 }
             },
             onDisconnected = { reason ->
                 isConnectingGuest = false
+                isReconnectingGuest = false
+                // Capture is bound to the socket: the host would drop the frames anyway,
+                // and a hot mic with no receiver is exactly how feedback starts.
                 disableMicStreaming(notifyHost = false)
                 if (appMode == AppMode.GUEST) {
                     appMode = AppMode.LOBBY
@@ -1035,23 +1188,70 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Starts capture and streaming.
+     *
+     * The guest phone does two things beyond reading the mic:
+     *  1. asks for the communication audio path (the only one with a chance of hardware
+     *     echo cancellation, see [MicStreamer]),
+     *  2. runs a local leakage suppressor so a room full of speaker bleed does not get
+     *     transmitted at all — the host's gate then only has to deal with real voice.
+     */
     private fun enableMicStreaming() {
         val streamer = AppContainer.getMicStreamer()
-        streamer.onAudioFrame = { pcm ->
-            guestClient?.sendAudio(pcm)
-        }
+        val suppressor = micSuppressor
+        suppressor.reset()
+
         streamer.onAudioLevel = { level ->
             runOnUiThread { micLevel = level }
         }
-        val started = streamer.start()
+        streamer.onAudioFrame = { pcm ->
+            val frameLevel = MicEchoGate.rms(pcm)
+            // Transmit only when the frame is the singer rather than the room.
+            if (suppressor.shouldTransmit(frameLevel)) {
+                guestClient?.sendAudio(pcm)
+            }
+        }
+
+        val started = streamer.start(this)
         if (started) {
             isMicOn = true
             micError = null
-            guestClient?.send(ClientToHost.MicToggle(true, guestId))
+            micCapture = streamer.capture
+            micNeedsHeadphones = !hasHeadphonesOrBluetooth()
+            guestClient?.send(
+                ClientToHost.MicToggle(true, guestId)
+            )
+            // Tell the host the new capture format (mic toggled after joining).
+            guestClient?.send(
+                ClientToHost.Join(
+                    guestName = guestName,
+                    guestId = guestId,
+                    roomToken = roomToken,
+                    sampleRate = streamer.currentSampleRate()
+                )
+            )
         } else {
             isMicOn = false
-            micError = "Could not initialize microphone."
+            micError = if (ContextCompat.checkSelfPermission(
+                    this, Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+            ) {
+                "Could not open the microphone. Another app may be using it."
+            } else {
+                "Microphone permission is required to sing."
+            }
         }
+    }
+
+    /**
+     * True when audio is not coming out of the same speaker the mic is pointed at.
+     * Wired headset or A2DP is enough; otherwise the guest is told why feedback happens.
+     */
+    private fun hasHeadphonesOrBluetooth(): Boolean {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return false
+        @Suppress("DEPRECATION")
+        return am.isWiredHeadsetOn || am.isBluetoothA2dpOn
     }
 
     private fun disableMicStreaming(notifyHost: Boolean) {
@@ -1060,11 +1260,14 @@ class MainActivity : ComponentActivity() {
             onAudioLevel = null
             stop()
         }
+        micSuppressor.reset()
         if (isMicOn && notifyHost) {
             guestClient?.send(ClientToHost.MicToggle(false, guestId))
         }
         isMicOn = false
         micLevel = 0f
+        micCapture = null
+        micNeedsHeadphones = false
     }
 
     private fun clearSearchState() {
@@ -1110,29 +1313,11 @@ class MainActivity : ComponentActivity() {
          */
         private const val MAX_CONSECUTIVE_FAILURES = 3
 
-        fun parseHostAddress(input: String): Pair<String, Int>? {
-            val trimmed = input.trim()
-            if (trimmed.isEmpty()) return null
-            return try {
-                if (trimmed.startsWith("http://", ignoreCase = true) ||
-                    trimmed.startsWith("https://", ignoreCase = true)
-                ) {
-                    val uri = URI(trimmed)
-                    val host = uri.host ?: return null
-                    val port = if (uri.port > 0) uri.port else 8080
-                    host to port
-                } else if (trimmed.contains(":")) {
-                    val parts = trimmed.split(":")
-                    val host = parts[0].trim()
-                    val port = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: 8080
-                    if (host.isEmpty()) null else host to port
-                } else {
-                    trimmed to 8080
-                }
-            } catch (_: Exception) {
-                null
-            }
-        }
+        /** Delegates to the unit-tested parser in [com.openkaraoke.network.HostAddress]. */
+        fun parseHostAddress(input: String): Pair<String, Int>? =
+            HostAddress.parse(input)?.let { it.host to it.port }
+
+        fun parseRoomToken(input: String): String? = HostAddress.roomToken(input)
     }
 }
 

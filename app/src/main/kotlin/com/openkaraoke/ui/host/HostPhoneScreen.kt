@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
@@ -61,6 +62,10 @@ fun HostPhoneScreen(
     squashForMirror: Boolean = false,
     onToggleSquashForMirror: () -> Unit = {},
     onToggleStatus: () -> Unit = {},
+    onToggleGuestMics: () -> Unit = {},
+    /** Name of a guest who asked the host to move on, if any. */
+    pendingNextRequester: String? = null,
+    onClearNextRequest: () -> Unit = {},
     displayDiagnostics: String = "",
     videoError: String? = null,
     autoAdvancePaused: Boolean = false,
@@ -84,7 +89,10 @@ fun HostPhoneScreen(
     onLeaveRoom: () -> Unit = {}
 ) {
     val hostIp = roomState.hostIp.ifBlank { "0.0.0.0" }
-    val qrData = "http://$hostIp:${roomState.hostPort}/join"
+    // The token in the query string is what makes a second host on the same Wi-Fi
+    // unambiguous: a guest scanning this code lands in *this* room or is told why not.
+    val qrData = "http://$hostIp:${roomState.hostPort}/join" +
+        if (roomState.roomToken.isNotBlank()) "?room=${roomState.roomToken}" else ""
     var showAddSongSheet by remember { mutableStateOf(false) }
     var showTvPreview by remember { mutableStateOf(false) }
 
@@ -406,6 +414,89 @@ fun HostPhoneScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Room-wide microphone control: the panic button when a room starts to
+                // feed back, and the fair way to hand out turns.
+                if (roomState.guests.isNotEmpty()) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (roomState.guestMicMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                                    contentDescription = null,
+                                    tint = if (roomState.guestMicMuted) MaterialTheme.colorScheme.error else StagePalette.Emerald
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Guest microphones",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    Text(
+                                        text = if (roomState.guestMicMuted) {
+                                            "Muted at the speaker — nothing from singers is playing"
+                                        } else {
+                                            "${roomState.guests.count { it.isMicOn }} of ${roomState.guestCount} live"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = !roomState.guestMicMuted,
+                                    onCheckedChange = { onToggleGuestMics() }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (pendingNextRequester != null) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = StagePalette.Gold.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, StagePalette.Gold.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text(
+                                    text = "$pendingNextRequester asked for the next song",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = StagePalette.Gold
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            onSkip()
+                                            onClearNextRequest()
+                                        },
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Icon(Icons.Default.SkipNext, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Move on")
+                                    }
+                                    OutlinedButton(
+                                        onClick = onClearNextRequest,
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Let it finish")
+                                    }
                                 }
                             }
                         }

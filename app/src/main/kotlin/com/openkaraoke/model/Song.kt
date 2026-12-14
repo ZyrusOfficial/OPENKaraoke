@@ -60,6 +60,13 @@ data class RoomState(
     val qrVisible: Boolean = true,
     /** The Up Next / now-playing status panel. Hiding status never hides the QR. */
     val showStatus: Boolean = true,
+    /**
+     * True while the host has muted guest microphones at the output side. Each guest
+     * still owns its own mic toggle; this is the room-wide override.
+     */
+    val guestMicMuted: Boolean = false,
+    /** Random per-room token carried in the QR so guests reach the right host. */
+    val roomToken: String = "",
     val hasYouTubeApiKey: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
@@ -69,8 +76,20 @@ data class RoomState(
 
 @Serializable
 sealed class ClientToHost {
+    /**
+     * First message on a socket. [guestId] is the guest phone's stable identity (kept for
+     * the process lifetime) so a reconnect resumes the same singer. The host binds it to
+     * the socket and ignores any other message's claimed identity.
+     */
     @Serializable
-    data class Join(val guestName: String, val guestId: String) : ClientToHost()
+    data class Join(
+        val guestName: String,
+        val guestId: String,
+        /** Room token from the QR, when the guest scanned one. */
+        val roomToken: String = "",
+        /** Guest's capture sample rate, so the host can play the right format. */
+        val sampleRate: Int = 0
+    ) : ClientToHost()
     @Serializable
     data class Leave(val guestId: String) : ClientToHost()
     @Serializable
@@ -81,14 +100,16 @@ sealed class ClientToHost {
     data class MoveSong(val fromPosition: Int, val toPosition: Int, val guestId: String) : ClientToHost()
     @Serializable
     data class PlayPause(val guestId: String) : ClientToHost()
+    /** Host-authoritative action; guests use [NextRequest] instead. */
     @Serializable
     data class Skip(val guestId: String) : ClientToHost()
+    /** A guest asking the host to move on. The host decides. */
+    @Serializable
+    data class NextRequest(val guestId: String) : ClientToHost()
     @Serializable
     data class SetVolume(val level: Float, val guestId: String) : ClientToHost()
     @Serializable
     data class MicToggle(val isOn: Boolean, val guestId: String) : ClientToHost()
-    @Serializable
-    data class MicAudio(val data: ByteArray, val guestId: String) : ClientToHost()
     @Serializable
     data class RequestQr(val guestId: String) : ClientToHost()
     @Serializable
@@ -108,5 +129,8 @@ sealed class HostToClient {
     @Serializable
     data class Error(val message: String) : HostToClient()
     @Serializable
-    data class AudioConfig(val sampleRate: Int, val channelConfig: Int) : HostToClient()
+    data class AudioConfig(val sampleRate: Int, val frameSamples: Int) : HostToClient()
+    /** Answer to a [ClientToHost.Join]: accepted, or bounced to the right room. */
+    @Serializable
+    data class JoinRejected(val reason: String, val hostRoomId: String) : HostToClient()
 }

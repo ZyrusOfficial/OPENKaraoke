@@ -9,6 +9,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
+import java.io.IOException
 
 class NetworkProtocolTest {
 
@@ -18,13 +19,13 @@ class NetworkProtocolTest {
         val clientMsg = ClientToHost.AddSong(song, "guest-1")
         val clientFrame = NetworkProtocol.encodeFrame(ClientToHost.serializer(), clientMsg)
 
-        val decodedClient = NetworkProtocol.decodeClientToHost(clientFrame)
+        val decodedClient = NetworkProtocol.decodeClientPayload(clientFrame.copyOfRange(4, clientFrame.size))
         assertEquals(clientMsg, decodedClient)
 
         val hostMsg = HostToClient.RoomStateUpdate(RoomState(roomId = "ROOM1", currentSong = song, isPlaying = true))
         val hostFrame = NetworkProtocol.encodeFrame(HostToClient.serializer(), hostMsg)
 
-        val decodedHost = NetworkProtocol.decodeHostToClient(hostFrame)
+        val decodedHost = NetworkProtocol.decodeHostPayload(hostFrame.copyOfRange(4, hostFrame.size))
         assertEquals(hostMsg, decodedHost)
     }
 
@@ -48,6 +49,39 @@ class NetworkProtocolTest {
         val second = NetworkProtocol.readPacket(input)
         assertTrue(second is NetworkProtocol.IncomingPacket.Audio)
         assertArrayEquals(pcmBytes, (second as NetworkProtocol.IncomingPacket.Audio).pcm)
+    }
+
+    @Test
+    fun `keep-alive frames are a zero length prefix`() {
+        val input = DataInputStream(ByteArrayInputStream(NetworkProtocol.keepAlive))
+        assertTrue(NetworkProtocol.readPacket(input) is NetworkProtocol.IncomingPacket.KeepAlive)
+        assertNull(NetworkProtocol.readPacket(input))
+    }
+
+    @Test
+    fun `an oversized frame is rejected instead of allocating`() {
+        val bogus = byteArrayOf(0x7F, -1, -1, -1)
+        val input = DataInputStream(ByteArrayInputStream(bogus))
+        val failed = try {
+            NetworkProtocol.readPacket(input)
+            false
+        } catch (_: IOException) {
+            true
+        }
+        assertTrue("an oversized frame must not be read", failed)
+    }
+
+    @Test
+    fun `join carries the room token and sample rate`() {
+        val join = ClientToHost.Join(
+            guestName = "Alice",
+            guestId = "guest-a",
+            roomToken = "tok123",
+            sampleRate = 48_000
+        )
+        val frame = NetworkProtocol.encodeFrame(ClientToHost.serializer(), join)
+        val decoded = NetworkProtocol.decodeClientPayload(frame.copyOfRange(4, frame.size))
+        assertEquals(join, decoded)
     }
 
     @Test

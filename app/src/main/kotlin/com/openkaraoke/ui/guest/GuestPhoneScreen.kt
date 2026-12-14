@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.SettingsRemote
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.*
@@ -58,6 +59,18 @@ fun GuestPhoneScreen(
     isMicOn: Boolean = false,
     micLevel: Float = 0f,
     micError: String? = null,
+    /** What the capture negotiated; null until the mic has been opened once. */
+    micSourceLabel: String = "",
+    micEchoCancel: Boolean = false,
+    micNoiseSuppress: Boolean = false,
+    micSampleRate: Int = 0,
+    /** True when the singer is sharing a speaker with the room. */
+    micNeedsHeadphones: Boolean = false,
+    /** Room-wide mute set by the host: the guest's toggle cannot override it. */
+    guestMicMuted: Boolean = false,
+    isReconnecting: Boolean = false,
+    reconnectAttempt: Int = 0,
+    onRequestNext: () -> Unit = {},
     onSearchSongs: (String) -> Unit = {},
     onAddSong: (Song) -> Unit = {},
     onToggleMic: () -> Unit = {},
@@ -126,6 +139,43 @@ fun GuestPhoneScreen(
                 )
             }
         ) { padding ->
+            Column(modifier = Modifier.padding(padding)) {
+                if (isReconnecting) {
+                    Surface(
+                        color = StagePalette.Gold.copy(alpha = 0.16f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = StagePalette.Gold
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "Reconnecting to the host… (attempt $reconnectAttempt)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StagePalette.Gold
+                            )
+                        }
+                    }
+                }
+                if (guestMicMuted) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "The host muted all microphones.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    }
+                }
             when (selectedTab) {
                 0 -> SongSearchPanel(
                     query = searchQuery,
@@ -136,25 +186,28 @@ fun GuestPhoneScreen(
                     hasYouTubeApiKey = roomState.hasYouTubeApiKey,
                     onSearch = onSearchSongs,
                     onAddSong = onAddSong,
-                    modifier = Modifier
-                        .padding(padding)
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                 )
                 1 -> MicTab(
                     isMicOn = isMicOn,
                     level = micLevel,
                     micError = micError,
+                    echoCancel = micEchoCancel,
+                    noiseSuppress = micNoiseSuppress,
+                    sourceLabel = micSourceLabel,
+                    sampleRate = micSampleRate,
+                    needsHeadphones = micNeedsHeadphones,
+                    hostMuted = guestMicMuted,
                     onToggleMic = onToggleMic,
-                    modifier = Modifier.padding(padding)
+                    modifier = Modifier
                 )
                 2 -> ControlsTab(
                     roomState = roomState,
                     fallbackHostIp = hostAddress,
-                    onPlayPause = onPlayPause,
-                    onSkip = onSkip,
-                    onVolumeChanged = onVolumeChanged,
-                    modifier = Modifier.padding(padding)
+                    onRequestNext = onRequestNext,
+                    modifier = Modifier
                 )
+            }
             }
         }
     }
@@ -165,6 +218,12 @@ private fun MicTab(
     isMicOn: Boolean,
     level: Float,
     micError: String?,
+    echoCancel: Boolean,
+    noiseSuppress: Boolean,
+    sourceLabel: String,
+    sampleRate: Int,
+    needsHeadphones: Boolean,
+    hostMuted: Boolean,
     onToggleMic: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -274,13 +333,25 @@ private fun MicTab(
             Spacer(modifier = Modifier.height(18.dp))
 
             Text(
-                text = if (isMicOn) "LIVE ON STAGE" else "MIC MUTED",
+                text = when {
+                    hostMuted -> "MUTED BY HOST"
+                    isMicOn -> "LIVE ON STAGE"
+                    else -> "MIC MUTED"
+                },
                 style = MaterialTheme.typography.titleLarge,
-                color = if (isMicOn) StagePalette.Emerald else MaterialTheme.colorScheme.onSurface
+                color = when {
+                    hostMuted -> MaterialTheme.colorScheme.error
+                    isMicOn -> StagePalette.Emerald
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = if (isMicOn) "Tap button to mute your microphone" else "Tap button to sing through the TV speakers",
+                text = when {
+                    hostMuted -> "The host has muted all microphones for now."
+                    isMicOn -> "Tap the button to mute your microphone"
+                    else -> "Tap the button to sing through the room speakers"
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -297,19 +368,68 @@ private fun MicTab(
             }
         }
 
+        // What the microphone actually negotiated. Users (and bug reports) deserve the
+        // truth here: "echo cancellation: off" explains a howl far better than silence.
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surfaceVariant,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(
-                text = "Echo protection active: your voice streams straight to the host TV/speaker without local phone playback.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(12.dp)
-            )
+            Column(modifier = Modifier.padding(12.dp)) {
+                Text(
+                    text = "Echo protection",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MicFact("AEC", echoCancel)
+                    MicFact("Noise", noiseSuppress)
+                    MicFact("Room gate", true)
+                }
+                if (sourceLabel.isNotBlank() || sampleRate > 0) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = buildString {
+                            if (sourceLabel.isNotBlank()) append("capture: $sourceLabel")
+                            if (sampleRate > 0) {
+                                if (isNotEmpty()) append("  ·  ")
+                                append("${sampleRate / 1000} kHz")
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = if (needsHeadphones) {
+                        "You are singing into the same speaker the song comes out of. " +
+                            "Wear headphones or earphones for the cleanest result."
+                    } else {
+                        "Voice is sent straight to the room speaker with no local playback, " +
+                            "and only frames above the room's noise floor are transmitted."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (needsHeadphones) StagePalette.Gold else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun MicFact(label: String, on: Boolean) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = if (on) StagePalette.Emerald.copy(alpha = 0.16f) else MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+    ) {
+        Text(
+            text = if (on) "$label ✓" else "$label —",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (on) StagePalette.Emerald else MaterialTheme.colorScheme.error,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
     }
 }
 
@@ -317,13 +437,12 @@ private fun MicTab(
 private fun ControlsTab(
     roomState: RoomState,
     fallbackHostIp: String,
-    onPlayPause: () -> Unit,
-    onSkip: () -> Unit,
-    onVolumeChanged: (Float) -> Unit,
+    onRequestNext: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val hostIp = roomState.hostIp.ifBlank { fallbackHostIp.ifBlank { "0.0.0.0" } }
-    val qrData = "http://$hostIp:${roomState.hostPort}/join"
+    val qrData = "http://$hostIp:${roomState.hostPort}/join" +
+        if (roomState.roomToken.isNotBlank()) "?room=${roomState.roomToken}" else ""
     var showQr by remember { mutableStateOf(false) }
 
     LazyColumn(
@@ -396,6 +515,9 @@ private fun ControlsTab(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    // Playback transport belongs to the host (docs/AUDIT.md B6): a room
+                    // full of strangers must not be able to pause or skip each other's
+                    // songs. The room volume stays readable, not writable.
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -407,7 +529,8 @@ private fun ControlsTab(
                         )
                         Slider(
                             value = roomState.volume,
-                            onValueChange = onVolumeChanged,
+                            onValueChange = {},
+                            enabled = false,
                             modifier = Modifier
                                 .weight(1f)
                                 .padding(horizontal = 8.dp)
@@ -425,33 +548,35 @@ private fun ControlsTab(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Button(
-                            onClick = onPlayPause,
-                            enabled = roomState.currentSong != null || roomState.queue.isNotEmpty(),
+                            onClick = onRequestNext,
+                            enabled = roomState.currentSong != null,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(50.dp)
                         ) {
-                            Icon(
-                                imageVector = if (roomState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (roomState.isPlaying) "Pause" else "Play"
-                            )
+                            Icon(Icons.Default.SkipNext, contentDescription = null)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (roomState.isPlaying) "Pause" else "Play")
+                            Text("Ask for next")
                         }
                         OutlinedButton(
-                            onClick = onSkip,
-                            enabled = roomState.currentSong != null || roomState.queue.isNotEmpty(),
+                            onClick = { showQr = true },
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(50.dp)
                         ) {
-                            Icon(imageVector = Icons.Default.SkipNext, contentDescription = "Skip")
+                            Icon(Icons.Default.QrCode2, contentDescription = null)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Skip")
+                            Text("Invite")
                         }
                     }
+                    Text(
+                        text = "The host controls play, pause and skip. "Ask for next" sends " +
+                            "a request that the host approves.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

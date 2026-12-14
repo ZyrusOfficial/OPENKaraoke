@@ -4,13 +4,17 @@ import android.content.Context
 import android.net.wifi.WifiManager
 import com.openkaraoke.model.ClientToHost
 import com.openkaraoke.model.HostToClient
-import kotlinx.coroutines.*
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.EOFException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
@@ -18,185 +22,223 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.CoroutineContext
 
 /**
- * TCP server running on the host phone. Guests connect to this server
- * to join the karaoke room, add songs, stream mic audio, and control playback.
+ * LAN host for the karaoke room: guests connect over TCP to join, queue songs and stream
+ * their microphone.
  *
- * The host IP address is embedded in the QR code that guests scan.
+ * Identity
+ * --------
+ * Every message arrives on a socket, and the socket decides who is speaking
+ * ([SessionRegistry]). A guest that has not joined, or that claims someone else's id, is
+ * ignored. Control actions that belong to the host (skip/pause/volume) are refused from
+ * guests outright — the worst possible party trick is a stranger skipping your song.
+ *
+ * Routing
+ * -------
+ * If the host has a [roomToken], a guest may only join with that token or no token at
+ * all. A guest carrying a *different* token is told to go away
+ * ([HostToClient.JoinRejected]) instead of silently landing in the wrong party's queue —
+ * which is exactly what happens when two phones on the same Wi-Fi both run a room on 8080.
+ *
+ * Audio
+ * -----
+ * Microphone frames arrive as raw negative-length frames ([NetworkProtocol]) and go
+ * straight to [onMicAudio] with the *verified* sample rate. JSON is never involved.
  */
 class HostServer(
     private val context: Context,
-    private val port: Int = 8080,
-    private val onClientMessage: (String, ClientToHost) -> Unit = { _, _ -> },
-    private val onMicAudio: (String, ByteArray) -> Unit = { _, _ -> },
-    private val onClientConnected: (String) -> Unit = {},
-    private val onClientDisconnected: (String) -> Unit = {}
+    private val port: Int = DEFAULT_PORT,
+    /** The room token printed in the QR; empty disables routing checks. */
+    var roomToken: String = "",
+    private val onClientMessage: (clientId: String, message: ClientToHost) -> Unit = { _, _ -> },
+    private val onMicAudio: (clientId: String, pcm: ByteArray, sampleRate: Int) -> Unit = { _, _, _ -> },
+    private val onClientConnected: (clientId: String) -> Unit = {},
+    private val onClientDisconnected: (clientId: String) -> Unit = {},
 ) : CoroutineScope {
 
-    private var serverJob = SupervisorJob()
+    private var job = SupervisorJob()
     override val coroutineContext: CoroutineContext
-        get() = serverJob + Dispatchers.Default
+        get() = job + Dispatchers.IO
 
     private var serverSocket: ServerSocket? = null
-    private val clients = ConcurrentHashMap<String, ClientHandler>()
+    private val clients = ConcurrentHashMap<String, Client>()
+    val sessions = SessionRegistry()
 
     @Volatile
     var isRunning: Boolean = false
         private set
 
+    private var acceptJob: kotlinx.coroutines.Job? = null
+    private var heartbeatJob: kotlinx.coroutines.Job? = null
+
+    private class Client(val id: String, val transport: EdgeTransport)
+
     fun start() {
         if (isRunning) return
-        if (!serverJob.isActive) {
-            serverJob = SupervisorJob()
-        }
+        if (!job.isActive) job = SupervisorJob()
         isRunning = true
-        launch(Dispatchers.IO) {
+        acceptJob = launch {
             try {
-                val ss = ServerSocket(port, 50, InetAddress.getByName("0.0.0.0"))
-                serverSocket = ss
-                while (isRunning && !ss.isClosed) {
-                    val socket = ss.accept() ?: break
-                    socket.tcpNoDelay = true
-                    val handler = ClientHandler(socket)
-                    clients[handler.clientId] = handler
-                    onClientConnected(handler.clientId)
-                    launch(Dispatchers.IO) { handler.run() }
+                ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(InetAddress.getByName("0.0.0.0"), port), BACKLOG)
+                }.let { ss ->
+                    serverSocket = ss
+                    while (isActive && isRunning && !ss.isClosed) {
+                        val socket = try {
+                            ss.accept()
+                        } catch (_: IOException) {
+                            break
+                        }
+                        configure(socket)
+                        attach(socket)
+                    }
                 }
             } catch (_: IOException) {
-                // Socket closed or failed to bind
-            } finally {
                 isRunning = false
             }
         }
+        // Keeps NAT/Wi-Fi mappings alive and detects half-open sockets, so the guest list
+        // does not accumulate ghosts after a phone walks out of range.
+        heartbeatJob = launch {
+            while (isActive && isRunning) {
+                delay(HEARTBEAT_MS)
+                clients.values.forEach { it.transport.keepAlive() }
+            }
+        }
+    }
+
+    private fun configure(socket: Socket) {
+        runCatching {
+            socket.tcpNoDelay = true
+            // Detect a phone that vanished without a FIN.
+            socket.keepAlive = true
+        }
+    }
+
+    private fun attach(socket: Socket) {
+        val clientId = "${socket.inetAddress?.hostAddress ?: "unknown"}:${socket.port}"
+        lateinit var client: Client
+        val transport = EdgeTransport(
+            socket = socket,
+            scope = this,
+            onClosed = { reason ->
+                if (clients.remove(clientId) != null) {
+                    sessions.unbind(clientId)
+                    onClientDisconnected(clientId)
+                    if (reason != null) {
+                        // Logged by the caller; the id is enough to correlate.
+                    }
+                }
+            }
+        )
+        // EdgeTransport may close immediately inside its writer; register defensively.
+        client = Client(clientId, transport)
+        val previous = clients.put(clientId, client)
+        previous?.transport?.close()
+        onClientConnected(clientId)
+        launch { readLoop(clientId, transport) }
+    }
+
+    private suspend fun readLoop(clientId: String, transport: EdgeTransport) {
+        val input = transport.input()
+        try {
+            while (isActive && transport.isOpen) {
+                val packet = NetworkProtocol.readPacket(input) ?: break
+                when (packet) {
+                    is NetworkProtocol.IncomingPacket.KeepAlive -> Unit
+                    is NetworkProtocol.IncomingPacket.Audio -> {
+                        val session = sessions.sessionFor(clientId) ?: continue
+                        if (session.sampleRate <= 0) continue
+                        onMicAudio(clientId, packet.pcm, session.sampleRate)
+                    }
+                    is NetworkProtocol.IncomingPacket.Control -> {
+                        val message = runCatching {
+                            NetworkProtocol.decodeClientPayload(packet.payload)
+                        }.getOrNull() ?: continue
+                        onClientMessage(clientId, message)
+                    }
+                }
+            }
+        } catch (_: IOException) {
+            // Dropped: the transport's close callback does the bookkeeping.
+        } finally {
+            transport.close("Guest disconnected")
+        }
+    }
+
+    /** Sends to one socket. Returns false when unknown or closed. */
+    fun sendToClient(clientId: String, message: HostToClient): Boolean {
+        val client = clients[clientId] ?: return false
+        return client.transport.send(NetworkProtocol.encodeFrame(HostToClient.serializer(), message))
+    }
+
+    /** Sends to every socket. */
+    fun broadcast(message: HostToClient) {
+        val frame = NetworkProtocol.encodeFrame(HostToClient.serializer(), message)
+        clients.values.forEach { it.transport.send(frame) }
+    }
+
+    /** Closes one socket (used when a guest is kicked or superseded). */
+    fun disconnect(clientId: String) {
+        clients.remove(clientId)?.transport?.close("Removed")
+        sessions.unbind(clientId)
+        onClientDisconnected(clientId)
     }
 
     fun stop() {
         isRunning = false
-        clients.values.forEach { it.close() }
+        heartbeatJob?.cancel()
+        acceptJob?.cancel()
+        clients.values.forEach { it.transport.close("Host ended the room") }
         clients.clear()
-        try { serverSocket?.close() } catch (_: IOException) {}
+        sessions.clear()
+        runCatching { serverSocket?.close() }
         serverSocket = null
-        serverJob.cancel()
-    }
-
-    fun broadcast(message: HostToClient) {
-        val frame = NetworkProtocol.encodeFrame(HostToClient.serializer(), message)
-        launch(Dispatchers.IO) {
-            val disconnected = mutableListOf<String>()
-            clients.forEach { (id, handler) ->
-                if (!handler.send(frame)) {
-                    disconnected.add(id)
-                }
-            }
-            disconnected.forEach { clients.remove(it) }
-        }
-    }
-
-    fun sendToClient(clientId: String, message: HostToClient): Boolean {
-        val handler = clients[clientId] ?: return false
-        val frame = NetworkProtocol.encodeFrame(HostToClient.serializer(), message)
-        launch(Dispatchers.IO) {
-            if (!handler.send(frame)) {
-                clients.remove(clientId)
-            }
-        }
-        return true
-    }
-
-    inner class ClientHandler(private val socket: Socket) {
-        val clientId: String = "${socket.inetAddress?.hostAddress ?: "unknown"}:${socket.port}"
-        private val input = DataInputStream(socket.inputStream)
-        private val output = DataOutputStream(socket.outputStream)
-        private val writeLock = Any()
-
-        @Volatile
-        private var isOpen = true
-
-        suspend fun run() {
-            try {
-                while (isOpen && socket.isConnected && !socket.isClosed) {
-                    try {
-                        val packet = NetworkProtocol.readPacket(input) ?: continue
-                        when (packet) {
-                            is NetworkProtocol.IncomingPacket.Control -> {
-                                val message = runCatching {
-                                    NetworkProtocol.decodeClientPayload(packet.payload)
-                                }.getOrNull() ?: continue
-                                onClientMessage(clientId, message)
-                            }
-                            is NetworkProtocol.IncomingPacket.Audio -> {
-                                onMicAudio(clientId, packet.pcm)
-                            }
-                        }
-                    } catch (_: EOFException) {
-                        break
-                    } catch (_: IOException) {
-                        break
-                    }
-                }
-            } finally {
-                close()
-                clients.remove(clientId)
-                onClientDisconnected(clientId)
-            }
-        }
-
-        fun send(frame: ByteArray): Boolean {
-            if (!isOpen) return false
-            return synchronized(writeLock) {
-                try {
-                    NetworkProtocol.writeFrame(output, frame)
-                    true
-                } catch (_: IOException) {
-                    close()
-                    false
-                }
-            }
-        }
-
-        fun close() {
-            isOpen = false
-            try { input.close() } catch (_: IOException) {}
-            try { output.close() } catch (_: IOException) {}
-            try { socket.close() } catch (_: IOException) {}
-        }
+        job.cancel()
     }
 
     companion object {
-        fun getHostIpAddress(context: Context): String? {
-            // Prefer NetworkInterface lookup (works on Wi-Fi, hotspot, Ethernet across Android 9-16 without location permission)
+        const val DEFAULT_PORT = 8080
+        private const val BACKLOG = 16
+        private const val HEARTBEAT_MS = 5_000L
+
+        /**
+         * The LAN address guests should use.
+         *
+         * Wi-Fi first, then hotspot, then Ethernet: a phone that is hosting a hotspot has
+         * both `wlan0` (client, possibly unconfigured) and `ap0` (the one guests are on).
+         * Only site-local IPv4 is considered, because that is what a QR-scanned guest can
+         * reach.
+         */
+        fun getHostIpAddress(context: Context? = null): String? {
             try {
-                val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
                 val candidates = mutableListOf<Pair<Int, String>>()
-                for (iface in interfaces) {
+                for (iface in NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()) {
                     if (!iface.isUp || iface.isLoopback) continue
-                    val name = iface.name.lowercase()
                     val priority = when {
-                        name.startsWith("wlan") -> 0
-                        name.startsWith("ap") || name.startsWith("swlan") -> 1
-                        name.startsWith("eth") -> 2
+                        iface.name.startsWith("wlan") -> 0
+                        iface.name.startsWith("ap") || iface.name.startsWith("swlan") -> 1
+                        iface.name.startsWith("eth") -> 2
                         else -> 3
                     }
-                    for (addr in iface.inetAddresses.toList()) {
-                        if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
-                            candidates.add(priority to (addr.hostAddress ?: continue))
+                    for (address in iface.inetAddresses.toList()) {
+                        if (address is Inet4Address && !address.isLoopbackAddress && address.isSiteLocalAddress) {
+                            candidates += priority to (address.hostAddress ?: continue)
                         }
                     }
                 }
-                candidates.minByOrNull { it.first }?.second?.let { return it }
+                candidates.minByOrNull { it.first }?.let { return it.second }
             } catch (_: Exception) {
-                // Fall back to WifiManager below
+                // Fall through to Wi-Fi manager.
             }
-
+            if (context == null) return null
             return try {
                 @Suppress("DEPRECATION")
-                val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
                 @Suppress("DEPRECATION")
-                val ipInt = wifiManager.connectionInfo?.ipAddress ?: 0
-                if (ipInt != 0) {
-                    "${ipInt and 0xFF}.${(ipInt shr 8) and 0xFF}.${(ipInt shr 16) and 0xFF}.${(ipInt shr 24) and 0xFF}"
-                } else {
-                    null
-                }
+                val raw = wifi?.connectionInfo?.ipAddress ?: 0
+                if (raw == 0) null else
+                    "${raw and 0xFF}.${(raw shr 8) and 0xFF}.${(raw shr 16) and 0xFF}.${(raw shr 24) and 0xFF}"
             } catch (_: Exception) {
                 null
             }
