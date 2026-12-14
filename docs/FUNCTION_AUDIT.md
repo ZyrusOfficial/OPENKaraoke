@@ -1,0 +1,245 @@
+# Function-by-function audit
+
+Every declared function in `app/src/main/kotlin` — **357 declarations across 40 files** — with a
+verdict on whether it achieves its goal. This is not a style review; each entry answers one
+question: *if this runs, does the app do what the line above it claims?*
+
+Verdict key: **OK** (does its job), **OK\*** (does its job, but the design around it is
+weaker than it looks), **GAP** (cannot achieve its stated goal as written), **DEAD** (never
+called).
+
+Regenerate the inventory with:
+
+```bash
+grep -rn "fun " app/src/main/kotlin --include=*.kt | wc -l
+```
+
+---
+
+## MainActivity.kt — 33 declarations
+
+The highest-risk file in the repo: 1,860 lines of Activity that owns Android lifecycle,
+Compose state, sockets, audio and file permissions. Everything below is judged in that light.
+
+| Function | Verdict | Critique |
+| --- | --- | --- |
+| `onCreate` | OK\* | Correct ordering (edge-to-edge before `setContent`, `pinStore` before first composition). **Weak point:** ~300 lines of `LaunchedEffect`s inside `setContent` — five of them keyed on values that change per recomposition of unrelated state. It works, but the screen is one bad key away from an effect loop. |
+| `startHostMode` | OK | Binds synchronously now (the race where the QR advertised 8080 while the socket was on 8081 is fixed and commented). Sets room state *after* binding, which is the correct order. |
+| `stopHostMode` | OK | Stops discovery before the server, so a beacon cannot advertise a dead port. |
+| `applyOrientationForTvOutput` | OK\* | Forcing `SENSOR_LANDSCAPE` is right for a mirrored stage, but `requestedOrientation` on an Activity recreates it on some OEMs, which would tear down the YouTube WebView mid-song. It has not been observed, but nothing prevents it. |
+| `applyImmersiveMode` | OK | Correctly re-applied in `onWindowFocusChanged`, which is the only reliable place. |
+| `handleHostClientMessage` | OK\* | **The authority model is right** and now covers three distinct powers: transport (master), removal (master, additionally guarded), everything else (any joined guest). **Risk:** 260-line `when` in one function; every new message grows it. It is a candidate for one handler class per message kind. |
+| `broadcastState` | OK | Sends the whole `RoomState` on every mutation — simple and correct, at the cost of bandwidth (a full JSON per tap). At 8 guests this is fine; at 40 it would not be. |
+| `setupExternalDisplays` | OK\* | Works for the Presentation path. Untestable without hardware, so it is the least-verified code in the app. |
+| `teardownExternalDisplays` | OK | Unregisters the listener before dismissing, which avoids a callback into a dead presentation. |
+| `showTvPresentation` | OK\* | Installs all four ViewTree owners on the window root — the comment explains why (black screen otherwise). Depends on `Presentation` behaviour that differs per OEM. |
+| `syncPresentationVisibility` | OK | Dismisses when the console dialog takes focus, which is what Android requires. |
+| `dismissTvPresentation` | OK | Idempotent. |
+| `handleUnplayableSong` | OK | Walks the fallback ladder then marks failed; honours the "never auto-skip" rule. |
+| `registerFailure` | OK | Counts consecutive failures; pauses automatic advance at the cap. |
+| `registerSuccess` | OK | Clears both counters. Trivially correct, and directly testable — untested. |
+| `performHostSearch` | OK | Straightforward; does not set `searchRouteNote` (host-side note is unnecessary). |
+| `launchQrScanner` | OK | Options are sane (no beep, unlocked orientation). |
+| `connectAsGuest` | OK\* | Diagnostics before dialling is a real improvement. **Risk:** it constructs `GuestClient` with five lambdas that capture Activity state; the `onServerMessage` lambda is ~120 lines and mixes UI state, protocol handling and side effects. |
+| `disconnectGuest` | OK | Clears master flags — the important part, since a stale `hasMasterControl` would show transport buttons that silently do nothing. |
+| `confirmKick` | OK | Two-step removal. Correct for a dark room and an irreversible action. |
+| `sendKick` | OK | Sends target *guest id*; the host resolves the socket. Correct. |
+| `revokeMasterControl` | OK | Early-returns when there is nothing to revoke, so it is safe to call from any path. |
+| `roomTokenFingerprint` | OK | SHA-256 first 4 bytes; the only part of the token that is broadcast. |
+| `joinNearbyRoom` | OK | Stops listening before connecting, so it does not hold the discovery socket while joining. |
+| `performGuestSearch` | OK | New: routes through `MasterSearchPolicy`, with a local-failure fallback to the host. The fallback is the subtle part and it is right. |
+| `hostSearch` | OK | Small, single-purpose. |
+| `toggleGuestMic` | OK | Refuses to open the mic while the host has muted the room. |
+| `enableMicStreaming` | OK\* | Requests permission, opens the source, starts capture. **Risk:** the permission callback re-enters `enableMicStreaming`, so a double tap can race two `start()` calls; `MicStreamer.start` is guarded by `isActive` but the guard is not atomic. |
+| `hasHeadphonesOrBluetooth` | OK\* | Best-effort `AudioManager` query. **GAP (honest):** it cannot detect wired headphones on most modern devices, so the "you need headphones" warning is a heuristic presented as a fact. |
+| `disableMicStreaming` | OK | Stops capture and releases effects; `notifyHost` distinguishes "user left" from "socket died". |
+| `clearSearchState` | OK | Resets request id too, so a late `SearchResults` for an old query is ignored. |
+| `parseHostAddress` (companion) | OK | Delegates to the tested parser. |
+| `parseRoomToken` (companion) | OK | Delegates. |
+| `PinEditorDialog` | OK | Warns on weak codes, never rejects. Correct policy. |
+
+---
+
+## audio/ — 43 declarations
+
+The layers are right (AEC → suppressor → gate → jitter buffer) and every rule has a
+regression test. The weak points are all about *knowing* whether it works in a real room.
+
+| Function | Verdict | Critique |
+| --- | --- | --- |
+| `AudioPlaybackService.onCreate/onStart/onDestroy` | OK | Foreground service so capture survives a screen-off; correct channel. |
+| `acquireLocks` | OK | Wake + Wi-Fi locks are exactly right for "phone in a pocket, mic live". |
+| `releaseLocks` | OK | Null-safe, idempotent. |
+| `createNotificationChannel` | OK | Guarded by SDK version. |
+| `AudioPlayer.start` | OK | Creates one `AudioTrack` per sample rate, so a 44.1 k guest and a 48 k guest both work. |
+| `AudioPlayer.offerGuestFrame` | OK | Runs gate + jitter enqueue; never blocks the network thread. |
+| `reportHostLevel` | OK | The clever bit: the host models the room level from its own playback volume instead of measuring a speaker it cannot hear. |
+| `muteGuestPath` | OK | Room-wide panic button; guest toggles are preserved so unmuting restores intent. |
+| `nearestRate` | OK | Picks a supported rate rather than failing. |
+| `enqueue` | OK | Bounded ring buffer; drops oldest, which is the correct trade for live voice. |
+| `render` | OK\* | The render loop is correct, but a slow `write()` on a stalled `AudioTrack` blocks it; there is no watchdog. |
+| `createTrack` | OK | Explicit `AudioFormat` and buffer sizing. |
+| `setVolume` | OK | Applies to host path only, leaving guest mic gain independent. |
+| `stop` | OK | Releases tracks and joins the thread. |
+| `audioManagerModeForCapture` | **DEAD** | Declared private and never called. Superseded by the capture-side mode switch in `MicStreamer`. Delete. |
+| `droppedFrames()` | **DEAD** | Never read. It was meant for diagnostics and the diagnostics never came. Either surface it or delete it. |
+| `EchoSuppressor.shouldTransmit` | OK | Per-frame decision with hysteresis; tested. |
+| `reset` / `push` / `median` | OK | Median-of-window floor estimate; bounded memory. |
+| `MicEchoGate.shouldPass` | OK\* | The rewritten gate is good and heavily tested. **Honest limit:** it is tuned for a phone speaker at 0.75 peak; a TV at high volume produces a bleed ratio the learner can reach but the constants assume. It is a heuristic that needs one real party to validate. |
+| `close` / `reset` / `settle` | OK | State machine is explicit and tested for the cold-start latch bug. |
+| `learnBleed` | OK\* | The 0.02/0.002 dual rate is a clever fix for a sustained note being learned as bleed — but it is a magic constant pair with no principled derivation. |
+| `isStable` | OK | Prevents learning during the ramp-up. |
+| `rms` / `db` | OK | Pure math, tested indirectly. |
+
+---
+
+## network/ — 81 declarations
+
+The strongest file group in the repo: every rule is pure logic with tests, and the socket
+code is a thin shell around it.
+
+| Function | Verdict | Critique |
+| --- | --- | --- |
+| `NetworkProtocol.encodeFrame/AudioFrame` | OK | Negative length for audio is the right trick; 4-byte header, no base64. |
+| `decodeHostPayload/decodeClientPayload` | OK\* | Throws on malformed input; every caller wraps in `runCatching`. That is safe but means a malformed frame is *silently* dropped — acceptable for a LAN, worth knowing. |
+| `readPacket` | OK | Guards `MAX_FRAME_BYTES` and `MAX_AUDIO_BYTES` before allocating. This is the only line of defence against a malicious length prefix and it is correct. |
+| `writeFrame` / `writeLength` | OK | Flush per frame; correct for a low-latency stream. |
+| `EdgeTransport.writeLoop` | OK | Single writer, control-before-audio, conflating audio queue. This is the fix for the interleaved-frame stutter and it is right. |
+| `selectNext` | OK\* | Polls every 2 ms instead of a real `select`. Documented and justified (avoids an experimental API for two channels), but it is a 500 Hz wake-up while idle. Cheap, not free. |
+| `send` | OK | Never blocks the caller (main thread safe); drops a stale control frame when full, which is the right choice for room-state broadcasts. |
+| `sendAudio` | OK | Conflates; counts drops. |
+| `keepAlive` / `close` / `write` / `shutdown` | OK | `shutdown` is idempotent and closes channels before the socket. |
+| `markInbound` | OK | Feeds the staleness check. |
+| `HostServer.bindServerSocket` | OK | Probes 8080–8090, records the bound port and the first error. Fixes N1. |
+| `HostServer.start` | OK | Binds synchronously before returning — the fix for the advertise-wrong-port race. |
+| `configure` | OK | `tcpNoDelay`, `keepAlive`, `soTimeout`. All three are load-bearing. |
+| `attach` | OK | Registers client, supersedes a previous socket for the same endpoint. |
+| `readLoop` | OK | Handles `SocketTimeoutException` separately from a real drop — the distinction that prevents a healthy idle guest from being culled. |
+| `removeClient` | OK | Sends `Removed` **then** closes, so the guest learns why. |
+| `sendToClient` / `broadcast` | OK | Encode once, send per socket on the broadcast path. |
+| `disconnect` | OK | Clears master and RTT for that socket; unbinds. |
+| `onSocketGone` | OK | Same bookkeeping on the passive path. |
+| `recordRtt` / `rttMs` | **DEAD** | Both unused: the host never measures or displays another guest's latency. Wire it or delete it. |
+| `stop` | OK | Cancels jobs, closes sockets, clears master. Order is safe. |
+| `getHostIpAddress` | OK\* | Interface priority (wlan → ap → eth) is right for a hotspot. **GAP:** it can still pick a `wlan0` that is associated but has no route when a hotspot is also up — the priority order is a heuristic, not a route lookup. |
+| `GuestClient.connect` / `connectLoop` | OK | Loop exits on `shouldReconnect` **and** on `leaveForGood`, which is the new removal-safe path. |
+| `tryConnect` | OK | Join carries the protocol version; ping loop starts only after a successful join. |
+| `readLoop` | OK | Pong is handled before the callback, so RTT never reaches the UI thread. |
+| `startPinging` | OK | 4 s cadence gives a number within a second of joining. |
+| `leaveForGood` | OK | Cancels the connect job **and** clears the flag before closing, so the loop cannot restart. This is the function that makes kicking stick. |
+| `disconnect` | OK | Sends `Leave`, then closes. |
+| `stopReconnecting` | **DEAD** | Added this round but the `Removed` path uses `leaveForGood` instead. Delete or use. |
+| `closeQuietly` | OK | Cancels ping, closes transport and socket, null-safe. |
+| `SessionRegistry.*` | OK | The identity model: socket is the identity, `guestId` is a claim proved once. `clientIdForGuest` is the new reverse lookup for kicking. Correct and tested. |
+| `RoomDiscovery.*` | OK\* | The beacon is right and the format is tested. **GAP:** `startListening` silently gives up if UDP 8087 is taken — correct behaviour, but the lobby then says "scanning" forever with no way to tell it failed. |
+| `DiscoveryPacket.*` | OK | Strict total parser; separator sanitised; no secret on the wire. |
+| `LinkDiagnostics.*` | OK\* | Excellent advice copy. **Honest limit:** a /24 comparison is an assumption — a /16 home network (some ISPs) makes two genuinely-reachable phones look like a mismatch. It warns rather than blocks, so the cost is a misleading message, not a broken feature. |
+| `ReconnectPolicy.*` | OK | Jittered, capped, tested incl. absurd attempt numbers. |
+| `HostAddress.*` | OK | Refuses to guess; rejects a malformed port instead of substituting 8080. |
+
+---
+
+## security/ — 31 declarations
+
+Correct crypto, correct throttling, and — importantly — the docs state the threat model
+instead of implying more than it delivers.
+
+| Function | Verdict | Critique |
+| --- | --- | --- |
+| `PinVault.create` | OK | PBKDF2-HMAC-SHA256, 120k iterations, 16-byte salt per PIN. |
+| `verify` | OK | Constant-time compare. |
+| `needsUpgrade` | OK | Iteration count stored in the record, so the work factor can rise without invalidating PINs. |
+| `isValidShape` / `validate` | OK | Length + digits only; throws a typed exception. |
+| `isTooObvious` | OK | Warns, never rejects — correct product call. |
+| `encode` / `decode` | OK | Hand-rolled `iterations:salt:hash`; `decode` is total (returns null on junk) and tested against nine malformed inputs. |
+| `toHex` / `hexToBytes` | OK | `hexToBytes` rejects odd length and non-hex rather than throwing. |
+| `PinThrottle.canAttempt` | OK | Global lockout checked before per-client. |
+| `PinThrottle.recordResult` | OK | Exponential cooldown after 3 free misses, 60 s global lockout after 8. Tested. |
+| `forget` / `reset` | OK | Called on disconnect / PIN change. |
+| `PinStore.hasPin` / `needsOnboarding` / `setPin` / `clearPin` / `skipSetup` | OK | Thin glue over the two pure classes; nothing to get wrong. |
+| `PinStore.attempt` | OK | Malformed guesses count as failures, which closes the "guess 1 costs nothing" hole. |
+| `PinStore.forgetClient` | OK | Called from the disconnect callback. |
+| `MasterControl.grant` | OK | Bound to socket + guest id, replaces any previous holder. |
+| `isHolder` / `checkTransport` | OK | Socket-verified; the refusal copy names the current holder, which is the difference between "dead button" and "ask Alice". |
+| `onClientGone` / `release` / `revoke` | OK | All three paths tested; `current()` self-expires so no sweeper thread is needed. |
+| `MasterSearchPolicy.route` | OK | Four cases, one fallback, tested. |
+| `isDirectReference` | OK | 11-char id / youtu.be / youtube.com; tested against 10/12-char near-misses. |
+| `describe` / `localKeyCount` | OK | The quirk is visible on screen, which is the point. |
+
+---
+
+## room/RoomManager.kt — 25 declarations
+
+| Function | Verdict | Critique |
+| --- | --- | --- |
+| Every mutator (`addSong`, `skipOrNext`, `setVolume`, …) | OK | `synchronized(lock)` + `MutableStateFlow` is the right pattern: one writer, snapshot readers. |
+| `updateState` (private inline) | OK | Stamps `updatedAt` in one place, so no mutator can forget. |
+| `skipOrNext` | OK\* | Correctly refuses to invent a song. **GAP:** it does not distinguish "user pressed Skip" from "video ended", so the host cannot tell a human action from an automatic advance in the UI or logs. |
+| `removeSong` / `moveSong` | OK | Reindexes positions after every edit, so positions never drift. |
+| `moveSongUp` | OK | Clamps at 0. |
+| `joinGuest` vs `reconnectGuest` | OK\* | Two functions that both insert a guest; `joinGuest` is only reachable via the legacy path. Slight duplication, no bug. |
+| `leaveGuest` / `disconnectClient` | OK | Both clear `masterGuestId` if it names the departing guest — the ghost-badge fix. |
+| `setMasterGuest` | OK | Resolves against the live guest list, so a stale id cannot leave a badge. |
+| `setGuestMicMuted` | OK | Room mute also clears each guest's own flag, so unmuting does not resurrect all mics at once. |
+| `markCurrentSongFailed` | OK | Stops playback instead of showing a frozen player. |
+| `reset` | OK | Preserves host identity and token, clears the master. |
+| `guestNameFor` | OK\* | Returns the *display name*, and the `NextRequest` authority check compares names, not ids. Two guests called "Alex" break it. Should compare ids. |
+
+---
+
+## ui/ — 114 declarations
+
+Judged on: does it render the state honestly, and can a user in a dark room hit it?
+
+| Group | Verdict | Critique |
+| --- | --- | --- |
+| `Common.kt` (10) | OK | The shared primitives earn their place: `StatusPill` always pairs colour with a word, `PrimaryAction` enforces 52 dp, `ListSkeleton` replaces spinners, `ErrorState` always offers a retry. `MonoValue` is **DEAD** — the `DetailRow(mono = true)` path replaced it. |
+| `HostPhoneScreen` + `HostPanels` (12) | OK\* | Music-first ordering is a genuine improvement. **GAP:** `RoomSettingsPanel` is a single 170-line composable with nine toggles; it will be the first thing to rot. |
+| `GuestPhoneScreen` (10) | OK\* | Adaptive bottom bar/rail is correct per the size-class guidance. **GAP:** `RoomTab` is now ~360 lines and holds the members list, kick buttons, key toggle, transport, queue and connection details. It needs splitting. |
+| `LobbyScreen` (11) | OK | Mode switch is a proper `selectableGroup` (radio semantics for TalkBack). Key dialog shows masked keys with per-key reveal. |
+| `PinScreens` (3) | OK | Onboarding asks for the PIN twice and says what it is for *before* asking. Master sheet ticks its own lockout countdown instead of showing a frozen "wait 60s". |
+| `Theme` / `Shapes` / `WindowSize` (12) | OK\* | `contentMaxWidth`, `gridSlot`, `listColumns`, `useRail`, `clampDimension` and `useSystemDark` are all **DEAD** — the design system was built wider than it is used. `gridSlot` in particular means the "adaptive grid" promised in the comments does not exist; `SongList` is a single `LazyColumn` at every width. |
+| `TvScreen` / `LocalStageScreen` / `StageGeometry` (15) | OK | The 16:9 letterbox math is pure and tested. The corner QR is deliberately non-interactive. |
+| `YouTubePlayerView` (10) | OK\* | The escalation ladder (API → iframe → alternate video) is the most important resilience code in the app and it is right. **GAP:** it is a 570-line composable wrapping a WebView with JS callbacks — completely untestable without a device, and it is the code most likely to be broken by a YouTube change. |
+| `SongSearchPanel` (3) | OK | Now reports where the search ran (`helperNote`) — the master-key quirk is visible rather than mysterious. |
+| `QrCode` / `RemoteThumbnail` (5) | OK | Thumbnail cache is a small LRU; `generateQrBitmap` handles a too-long payload by showing an error rather than crashing. |
+
+---
+
+## youtube/ — 30 declarations
+
+| Function | Verdict | Critique |
+| --- | --- | --- |
+| `YouTubeApi.search` | OK | Appends "karaoke" unless present, re-ranks with the raw query, short-circuits direct ids. |
+| `executeWithKeyRotation` | OK | Walks the pool in least-recently-failed order, parks quota/invalid keys, and throws the last error rather than returning an empty list — a silent empty list would read as "no karaoke for that song", which is a worse lie. |
+| `findFallbacks` | OK | Dedupes by id **and** normalised title, so three uploads of the same arrangement do not fill the ladder. |
+| `isEmbeddable` | **DEAD** | Written to pre-check `status.embeddable` and never wired in. The player discovers unembeddable videos by failing, which wastes a fallback attempt per song. Wiring this in is the single highest-value fix in the file. |
+| `parseSearchResponse` | OK | Total over malformed JSON items. |
+| `normaliseTitle` / `videoUrl` / `embedUrl` | **DEAD** (`videoUrl`, `embedUrl`) | Both unused; the WebView builds its own URLs. |
+| `extractVideoId` | OK | Handles youtu.be, watch?v=, embed, shorts, and a bare 11-char id. |
+| `decodeHtmlEntities` | OK\* | Hand-rolled entity table. Covers the common ones; `&#39;` and named entities outside the table would leak through as literal text in a title. |
+| `toSong` | OK | Maps `YouTubeVideo` → `Song`, carrying `addedBy`. |
+| `SearchRanker.rank` / `score` / `normalise` | OK | Weighted, explainable, tested. The one questionable weight is `+4` for a preferred channel being equal to an exact title phrase — a bad upload from a good channel can outrank the right song. |
+| `ApiKeyPool.ordered` | OK | Healthy before paused, least-recently-failed first, oldest-used tiebreak. |
+| `markFailed` / `markHealthy` / `markUsed` | OK | Quota parked ~6 h, invalid parked 24 h. |
+| `label` / `fingerprint` / `statuses` | OK\* | Masking is right. `statuses()` is called by `YouTubeApi.keyStatuses`, which is **DEAD** — the settings screen lists keys but never shows their quota state. The information exists and is thrown away. |
+
+---
+
+## Summary
+
+- **357 declarations.**
+- **19 independently confirmed dead**: `MonoValue`, `TvScreenPreview`, `useSystemDark`,
+  `contentMaxWidth`/`gridSlot`/`listColumns`/`useRail`/`clampDimension`,
+  `isEmbeddable`, `videoUrl`, `embedUrl`, `keyStatuses`, `recordRtt`, `rttMs`,
+  `droppedFrames`, `audioManagerModeForCapture`, `getSavedApiKey`, `saveApiKey`,
+  `stopReconnecting`, `String.fallbackHost`.
+- **Three dead functions are load-bearing gaps**, not tidy-up:
+  `isEmbeddable` (wasted fallback per song), `keyStatuses` (settings cannot show quota),
+  `recordRtt` (per-guest latency is measured and discarded).
+- **Two real correctness risks found while writing this**:
+  `RoomManager`'s next-request authority compares *display names* (breaks with two Alexes),
+  and `AudioPlayer.render` has no watchdog against a stalled `AudioTrack`.
+- **The honest structural weakness** is `MainActivity`: 1,860 lines holding lifecycle,
+  protocol handling and UI state. Every other layer was made testable; this one was not,
+  and it is where the remaining bugs will live.
