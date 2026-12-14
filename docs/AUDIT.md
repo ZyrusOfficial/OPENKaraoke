@@ -157,6 +157,13 @@ position and `addedBy` attribution stable.
 | Hysteresis (mutual mute flip-flop) | `MicPolicyTest` |
 | Search ranking relevance/penalties | `SearchRankerTest` (rewritten) |
 | Host address parsing incl. IPv6 | `HostAddressTest` |
+| Mic authority + reconnect identity | `RoomMicAndReconnectTest` |
+
+Suite total after this pass: **87 tests in 11 classes**, all green in CI, and the
+workflow now fails the build if any of them fail (they used to be advisory).
+
+The design rationale for these rules — including the three bugs the tests caught in
+the first version of the gate — is in `docs/MIC_AUDIO.md`.
 
 Nothing in this pass adds UI: every fix is in the audio/network/state layers, which is
 where the echo, identity and latency bugs actually lived.
