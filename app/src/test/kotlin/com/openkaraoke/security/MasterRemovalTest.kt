@@ -110,6 +110,6 @@ class MasterRemovalTest {
         // Removal closes the socket, which is what the Activity hooks this on.
         control.onClientGone("master-socket")
         assertFalse(control.isHolder("master-socket", 2))
-        assertNull(control.holderName(2))
+        assertNull(control.current(2))
     }
 }

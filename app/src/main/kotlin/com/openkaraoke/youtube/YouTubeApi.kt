@@ -306,6 +306,15 @@ class YouTubeApi(private val pool: ApiKeyPool = ApiKeyPool()) {
             return URL_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
         }
 
+        /**
+         * True when [id] is a syntactically valid 11-character YouTube video id.
+         *
+         * Wire-boundary guard: a guest-supplied videoId ends up inside an iframe URL and
+         * an inline script on the host's WebView, so anything outside `[A-Za-z0-9_-]{11}`
+         * must be rejected before it can break out of the markup.
+         */
+        fun isValidVideoId(id: String): Boolean = YOUTUBE_ID_REGEX.matches(id)
+
         fun decodeHtmlEntities(text: String): String {
             return text
                 .replace("&amp;", "&")

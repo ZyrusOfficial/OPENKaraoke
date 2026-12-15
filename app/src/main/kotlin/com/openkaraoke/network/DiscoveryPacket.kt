@@ -77,14 +77,6 @@ object DiscoveryPacket {
     private fun sanitize(value: String): String =
         value.replace('|', '/').replace('\n', ' ').replace('\r', ' ').trim()
 
-    /** Removes rooms that have stopped announcing, so a dead host disappears from the list. */
-    fun prune(
-        announcements: Map<String, Announcement>,
-        nowMs: Long,
-        ttlMs: Long,
-    ): Map<String, Announcement> =
-        announcements.filterValues { nowMs - it.receivedAtMs <= ttlMs }
-
     /** Sorts freshest first for the "rooms near you" list. */
     fun rank(announcements: Collection<Announcement>): List<Announcement> =
         announcements.sortedWith(compareByDescending<Announcement> { it.receivedAtMs }.thenBy { it.hostName })

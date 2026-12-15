@@ -122,16 +122,21 @@ class MicStreamer(
     private fun startLocked(context: Context?): Boolean {
         for (rate in sampleRateCandidates) {
             val attempt = open(rate, context)
-            if (attempt != null) {
-                audioRecord = attempt.record
-                sampleRate = rate
-                capture = attempt.capture
-                applyEffects(attempt.record, attempt.capture)
-                audioManager = attempt.audioManager
-                previousAudioMode = attempt.previousMode
-                startReading(attempt.record)
-                return true
-            }
+            if (attempt == null) continue
+            audioRecord = attempt.record
+            sampleRate = rate
+            capture = attempt.capture
+            applyEffects(attempt.record, attempt.capture)
+            audioManager = attempt.audioManager
+            previousAudioMode = attempt.previousMode
+            if (startReading(attempt.record)) return true
+            // This candidate opened but could not actually start recording (permission
+            // revoked mid-start, source rejected startRecording): drop its state and try
+            // the next rate instead of reporting success with no capture thread.
+            // startReading already released the record and restored the audio mode.
+            capture = null
+            audioManager = null
+            previousAudioMode = null
         }
         return false
     }
@@ -238,7 +243,13 @@ class MicStreamer(
         }
     }
 
-    private fun startReading(record: AudioRecord) {
+    /**
+     * Starts [record] and its reader thread. Returns false when the device refused
+     * (permission revoked or a dead source) after cleaning up this attempt's state —
+     * the caller then falls through to the next sample-rate candidate instead of
+     * claiming a capture that will never produce frames.
+     */
+    private fun startReading(record: AudioRecord): Boolean {
         try {
             record.startRecording()
         } catch (_: SecurityException) {
@@ -246,13 +257,13 @@ class MicStreamer(
             runCatching { record.release() }
             audioRecord = null
             restoreAudioMode()
-            return
+            return false
         } catch (_: IllegalStateException) {
             releaseEffects()
             runCatching { record.release() }
             audioRecord = null
             restoreAudioMode()
-            return
+            return false
         }
         isRecording = true
 
@@ -279,6 +290,7 @@ class MicStreamer(
             isDaemon = true
             start()
         }
+        return true
     }
 
     fun stop() {

@@ -49,6 +49,13 @@ class RoomDiscovery {
 
     private val heard = LinkedHashMap<String, DiscoveryPacket.Announcement>()
 
+    /**
+     * Guards [heard]: the IO listener writes and prunes it while [stopListening]
+     * clears it from the main thread. Unsynchronized, those race on the map's
+     * internal structure, not just its contents.
+     */
+    private val heardLock = Any()
+
     @Volatile
     var isListening: Boolean = false
         private set
@@ -154,7 +161,7 @@ class RoomDiscovery {
                         receivedAtMs = System.currentTimeMillis()
                     ) ?: continue
                     val key = "${announcement.roomId}@$address"
-                    heard[key] = announcement
+                    synchronized(heardLock) { heard[key] = announcement }
                     publish()
                 }
             } finally {
@@ -172,7 +179,7 @@ class RoomDiscovery {
         socket = null
         isListening = false
         listenError = null
-        heard.clear()
+        synchronized(heardLock) { heard.clear() }
         _rooms.value = emptyList()
     }
 
@@ -183,14 +190,18 @@ class RoomDiscovery {
     }
 
     private fun prune() {
-        val before = heard.size
-        val now = System.currentTimeMillis()
-        heard.entries.removeIf { now - it.value.receivedAtMs > TTL_MS }
-        if (heard.size != before) publish()
+        val expired = synchronized(heardLock) {
+            val before = heard.size
+            val now = System.currentTimeMillis()
+            heard.entries.removeIf { now - it.value.receivedAtMs > TTL_MS }
+            heard.size != before
+        }
+        if (expired) publish()
     }
 
     private fun publish() {
-        _rooms.value = DiscoveryPacket.rank(heard.values.toList())
+        val snapshot = synchronized(heardLock) { heard.values.toList() }
+        _rooms.value = DiscoveryPacket.rank(snapshot)
     }
 
     companion object {

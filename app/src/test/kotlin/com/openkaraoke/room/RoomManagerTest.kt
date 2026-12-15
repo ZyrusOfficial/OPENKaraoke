@@ -147,7 +147,6 @@ class RoomManagerTest {
         rm.joinGuest(clientId = "c1", guestId = "g1", guestName = "Alex")
 
         assertFalse(rm.isCurrentSongRequester("g1"))
-        assertNull(rm.currentSongRequesterId())
     }
 
     @Test
@@ -187,5 +186,24 @@ class RoomManagerTest {
         val afterSkip = rm.skipOrNext()
         assertNull("nothing is playing, so nothing advanced", afterSkip.lastAdvance)
         assertNull(afterSkip.currentSong)
+    }
+
+    // ---- queue cap ----------------------------------------------------------------
+
+    @Test
+    fun `the queue refuses to grow past MAX_QUEUE`() {
+        val rm = RoomManager(roomId = "ABCD")
+        rm.addSong(sampleSong("first"), addedByName = "Host")
+        repeat(RoomManager.MAX_QUEUE) { i ->
+            rm.addSong(sampleSong("q$i"), addedByName = "Host")
+        }
+        assertEquals(RoomManager.MAX_QUEUE, rm.state.value.queue.size)
+
+        // One more is refused: the queue stays at the cap, the currently playing
+        // song is untouched, and nothing throws.
+        val after = rm.addSong(sampleSong("overflow"), addedByName = "Host")
+        assertEquals(RoomManager.MAX_QUEUE, after.queue.size)
+        assertEquals("first", after.currentSong?.videoId)
+        assertNull(after.queue.firstOrNull { it.song.videoId == "overflow" })
     }
 }

@@ -55,11 +55,6 @@ class EdgeTransport(
     @Volatile
     private var closed = false
 
-    /** Frames discarded because the writer could not keep up; surfaced in diagnostics. */
-    @Volatile
-    var audioDropped: Long = 0
-        private set
-
     /**
      * Wall-clock time of the last *complete* inbound packet.
      *
@@ -156,7 +151,6 @@ class EdgeTransport(
         if (audio.trySend(frame).isSuccess) return true
         // Conflate: drop the stale frame, keep the fresh one.
         audio.tryReceive()
-        audioDropped++
         return audio.trySend(frame).isSuccess
     }
 
@@ -164,6 +158,38 @@ class EdgeTransport(
     fun keepAlive(): Boolean = send(NetworkProtocol.keepAlive)
 
     fun close(reason: String? = null) {
+        shutdown(reason)
+    }
+
+    /**
+     * Closes after giving queued control frames a bounded chance to hit the wire.
+     *
+     * [HostServer.removeClient] queues a "Removed" (or a JoinRejected) and then closes;
+     * shutting the writer down immediately cancels it mid-queue, the frame never leaves,
+     * and the kicked phone treats the drop as a Wi-Fi hiccup and reconnects. Waiting for
+     * the control queue to drain — plus one writer tick for the frame in flight — fixes
+     * that. The deadline keeps a wedged socket from blocking the caller, which runs on a
+     * read-loop thread; a stalled write just loses the race and closes anyway.
+     */
+    fun closeAfterFlush(reason: String? = null, flushMs: Long = 200) {
+        if (closed) return
+        val deadline = System.currentTimeMillis() + flushMs
+        while (!closed && !control.isEmpty && System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(2)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        // An empty queue means the writer took the frame; one more tick for the write.
+        val remaining = deadline - System.currentTimeMillis()
+        if (!closed && remaining > 0) {
+            try {
+                Thread.sleep(minOf(5L, remaining))
+            } catch (_: InterruptedException) {
+                // Fall through: closing is the point.
+            }
+        }
         shutdown(reason)
     }
 

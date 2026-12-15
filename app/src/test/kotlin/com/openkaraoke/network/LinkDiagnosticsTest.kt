@@ -88,10 +88,4 @@ class LinkDiagnosticsTest {
         assertNull(LinkDiagnostics.broadcastFor("nope"))
     }
 
-    @Test
-    fun `detects the guest typing its own address`() {
-        assertTrue(LinkDiagnostics.looksLikeOwnAddress("192.168.1.50", "192.168.1.50"))
-        assertFalse(LinkDiagnostics.looksLikeOwnAddress("192.168.1.50", "192.168.1.51"))
-        assertFalse(LinkDiagnostics.looksLikeOwnAddress(null, "192.168.1.51"))
-    }
 }

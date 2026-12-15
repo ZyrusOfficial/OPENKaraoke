@@ -1,6 +1,5 @@
 package com.openkaraoke.audio
 
-import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
@@ -138,7 +137,8 @@ class MicEchoGate(
         return settle(isOpen && quietRun == 0, nowMs)
     }
 
-    /** Immediate hard mute, e.g. when the host pauses the song. */
+    /** Immediate hard mute, e.g. when the host pauses the song. Synchronized like [shouldPass]. */
+    @Synchronized
     fun close(nowMs: Long = 0L) {
         isOpen = false
         quietRun = 0
@@ -146,7 +146,8 @@ class MicEchoGate(
         lastOpenAt = nowMs
     }
 
-    /** Re-open without waiting for a singer (used when the host unmutes). */
+    /** Re-open without waiting for a singer (used when the host unmutes). Synchronized like [shouldPass]. */
+    @Synchronized
     fun reset(nowMs: Long = 0L) {
         isOpen = true
         quietRun = 0
@@ -222,8 +223,5 @@ class MicEchoGate(
             if (count == 0) return 0f
             return sqrt(sumSquares / count).toFloat()
         }
-
-        /** Cheap dB helper for logging/metrics. */
-        fun db(level: Float): Float = 20f * kotlin.math.log10(abs(level).coerceAtLeast(1e-6f))
     }
 }

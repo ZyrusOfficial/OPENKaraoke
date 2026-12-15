@@ -98,9 +98,10 @@ class EchoSuppressor(
 
     private fun median(): Float {
         if (windowCount == 0) return 0f
+        // Sort the scratch prefix in place — this runs on every frame, so the old
+        // copyOf + sort allocated a fresh FloatArray 48 000 times a second.
         System.arraycopy(window, 0, scratch, 0, windowCount)
-        val slice = scratch.copyOf(windowCount)
-        slice.sort()
-        return slice[windowCount / 2]
+        java.util.Arrays.sort(scratch, 0, windowCount)
+        return scratch[windowCount / 2]
     }
 }

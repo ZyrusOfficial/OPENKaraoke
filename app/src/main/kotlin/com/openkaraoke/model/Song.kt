@@ -44,7 +44,7 @@ data class Guest(
     val id: String,
     val name: String,
     val joinedAt: Long = System.currentTimeMillis(),
-    var isMicOn: Boolean = false
+    val isMicOn: Boolean = false
 )
 
 /**
@@ -135,10 +135,6 @@ sealed class ClientToHost {
     @Serializable
     data class AddSong(val song: Song, val guestId: String) : ClientToHost()
     @Serializable
-    data class RemoveSong(val position: Int, val guestId: String) : ClientToHost()
-    @Serializable
-    data class MoveSong(val fromPosition: Int, val toPosition: Int, val guestId: String) : ClientToHost()
-    @Serializable
     data class PlayPause(val guestId: String) : ClientToHost()
     /** Host-authoritative action; guests use [NextRequest] instead. */
     @Serializable
@@ -150,8 +146,6 @@ sealed class ClientToHost {
     data class SetVolume(val level: Float, val guestId: String) : ClientToHost()
     @Serializable
     data class MicToggle(val isOn: Boolean, val guestId: String) : ClientToHost()
-    @Serializable
-    data class RequestQr(val guestId: String) : ClientToHost()
     @Serializable
     data class SearchSongs(val query: String, val requestId: String, val guestId: String) : ClientToHost()
 
@@ -202,8 +196,6 @@ sealed class HostToClient {
     @Serializable
     data class RoomStateUpdate(val roomState: RoomState) : HostToClient()
     @Serializable
-    data class SongAdded(val song: Song, val addedBy: String) : HostToClient()
-    @Serializable
     data class SearchResults(
         val requestId: String,
         val songs: List<Song>,
@@ -219,8 +211,6 @@ sealed class HostToClient {
     ) : HostToClient()
     @Serializable
     data class Error(val message: String) : HostToClient()
-    @Serializable
-    data class AudioConfig(val sampleRate: Int, val frameSamples: Int) : HostToClient()
     /** Answer to a [ClientToHost.Join]: accepted, or bounced to the right room. */
     @Serializable
     data class JoinRejected(

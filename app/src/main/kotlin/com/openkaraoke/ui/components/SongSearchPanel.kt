@@ -40,6 +40,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.openkaraoke.model.Song
+import com.openkaraoke.room.RoomManager
 import com.openkaraoke.ui.theme.Space
 import com.openkaraoke.ui.theme.StagePalette
 import com.openkaraoke.youtube.YouTubeApi
@@ -69,6 +70,9 @@ fun SongSearchPanel(
     onAddSong: (Song) -> Unit,
     /** Where the search runs ("with the host's keys", "with this phone's keys"), or blank. */
     helperNote: String = "",
+    /** Songs currently queued; negative hides the hint. A full queue is a state the
+     * user must be able to see *before* tapping Add, not infer from silence. */
+    queueCount: Int = -1,
     modifier: Modifier = Modifier,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
@@ -127,6 +131,20 @@ fun SongSearchPanel(
                 text = helperNote,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        if (queueCount >= 0) {
+            Spacer(Modifier.height(Space.xs))
+            val full = queueCount >= RoomManager.MAX_QUEUE
+            Text(
+                text = if (full) {
+                    "Queue full — all ${RoomManager.MAX_QUEUE} slots used. Remove a song before adding more."
+                } else {
+                    "$queueCount of ${RoomManager.MAX_QUEUE} songs queued"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (full) StagePalette.Amber else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 

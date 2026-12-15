@@ -91,12 +91,4 @@ class MasterSearchPolicyTest {
         )
     }
 
-    @Test
-    fun `a null pool counts as zero keys`() {
-        assertEquals(0, MasterSearchPolicy.localKeyCount(null))
-        assertEquals(2, MasterSearchPolicy.localKeyCount(com.openkaraoke.youtube.ApiKeyPool(listOf(
-            "AIzaSyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-            "AIzaSyBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
-        ))))
-    }
 }

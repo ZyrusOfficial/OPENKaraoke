@@ -39,6 +39,13 @@ android {
 
     buildTypes {
         release {
+            // Deliberate tradeoff, not an oversight: the published artifact is the
+            // debug-signed build (CI runs :app:assembleDebug and uploads that), so this
+            // release block is a fallback only. Turning on R8 here would need a keep-rule
+            // pass for kotlinx.serialization's generated serializers before it could
+            // ship — an APK-breaking failure mode for a ~20 % size win that assembleDebug
+            // does not get anyway. If minify is ever enabled, validate the release build
+            // on-device before publishing it.
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

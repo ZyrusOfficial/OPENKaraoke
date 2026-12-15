@@ -111,6 +111,10 @@ fun HostPhoneScreen(
     searchError: String? = null,
     onSearchSongs: (String) -> Unit = {},
     onAddSong: (Song) -> Unit = {},
+    /** Songs currently queued; shown so a full queue is visible before tapping Add. */
+    queueCount: Int = -1,
+    /** Host-side member removal (opens the shared confirm dialog). */
+    onRemoveGuest: (guestId: String, name: String) -> Unit = { _, _ -> },
     onToggleQr: () -> Unit = {},
     onPlayPause: () -> Unit = {},
     onSkip: () -> Unit = {},
@@ -199,7 +203,12 @@ fun HostPhoneScreen(
                 }
 
                 item(key = "people") {
-                    GuestStrip(roomState = roomState, onOpenPin = onOpenPinSettings, hasPin = hasPin)
+                    GuestStrip(
+                        roomState = roomState,
+                        onOpenPin = onOpenPinSettings,
+                        hasPin = hasPin,
+                        onRemoveGuest = onRemoveGuest
+                    )
                 }
 
                 if (roomState.qrVisible) {
@@ -338,7 +347,8 @@ fun HostPhoneScreen(
                         errorMessage = searchError,
                         hasYouTubeApiKey = roomState.hasYouTubeApiKey,
                         onSearch = onSearchSongs,
-                        onAddSong = onAddSong
+                        onAddSong = onAddSong,
+                        queueCount = queueCount
                     )
                 }
             }

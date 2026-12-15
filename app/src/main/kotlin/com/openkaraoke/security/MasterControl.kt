@@ -36,18 +36,21 @@ class MasterControl(
 
     private var grant: Grant? = null
 
-    /** The current grant, expired grants discarded. */
-    fun current(nowMs: Long = System.currentTimeMillis()): Grant? {
-        val g = grant ?: return null
+    /**
+     * The current grant, expired grants discarded.
+     *
+     * Synchronized like every other method here: grants are made on an IO thread (the
+     * host's PIN check) while the UI reads them on the main thread.
+     */
+    fun current(nowMs: Long = System.currentTimeMillis()): Grant? = synchronized(this) {
+        val g = grant ?: return@synchronized null
         if (nowMs >= g.expiresAtMs) {
             grant = null
-            return null
+            null
+        } else {
+            g
         }
-        return g
     }
-
-    fun holderName(nowMs: Long = System.currentTimeMillis()): String? =
-        current(nowMs)?.guestName
 
     /**
      * Called after the PIN checked out. Replaces any previous holder.
@@ -59,7 +62,7 @@ class MasterControl(
         guestId: String?,
         guestName: String?,
         nowMs: Long = System.currentTimeMillis(),
-    ): Grant {
+    ): Grant = synchronized(this) {
         val g = Grant(
             clientId = clientId,
             guestId = guestId,
@@ -68,28 +71,28 @@ class MasterControl(
             expiresAtMs = nowMs + grantTtlMs,
         )
         grant = g
-        return g
+        g
     }
 
     /** True when this exact socket holds a live grant. */
     fun isHolder(clientId: String, nowMs: Long = System.currentTimeMillis()): Boolean =
-        current(nowMs)?.clientId == clientId
+        synchronized(this) { current(nowMs)?.clientId == clientId }
 
     /** A socket dropped or was superseded: the grant dies with it. */
-    fun onClientGone(clientId: String): Grant? {
-        if (grant?.clientId != clientId) return null
+    fun onClientGone(clientId: String): Grant? = synchronized(this) {
+        if (grant?.clientId != clientId) return@synchronized null
         grant = null
-        return null
+        null
     }
 
-    fun release(clientId: String): Boolean {
-        if (grant?.clientId != clientId) return false
+    fun release(clientId: String): Boolean = synchronized(this) {
+        if (grant?.clientId != clientId) return@synchronized false
         grant = null
-        return true
+        true
     }
 
     fun revoke() {
-        grant = null
+        synchronized(this) { grant = null }
     }
 
     /**
@@ -98,20 +101,21 @@ class MasterControl(
      * A guest with no grant is told *why* rather than silently ignored, because "I pressed
      * skip and nothing happened" is the single most confusing thing this app can do.
      */
-    fun checkTransport(clientId: String, nowMs: Long = System.currentTimeMillis()): Decision {
-        val g = current(nowMs)
-        return when {
-            g == null -> Decision(
-                false,
-                "Only the host can skip. Enter the host's PIN on the TV to control the room from your phone."
-            )
-            g.clientId == clientId -> Decision(true)
-            else -> Decision(
-                false,
-                "${g.guestName ?: "Another guest"} has master control right now. Ask them, or ask the host."
-            )
+    fun checkTransport(clientId: String, nowMs: Long = System.currentTimeMillis()): Decision =
+        synchronized(this) {
+            val g = current(nowMs)
+            when {
+                g == null -> Decision(
+                    false,
+                    "Only the host can skip. Enter the host's PIN on the TV to control the room from your phone."
+                )
+                g.clientId == clientId -> Decision(true)
+                else -> Decision(
+                    false,
+                    "${g.guestName ?: "Another guest"} has master control right now. Ask them, or ask the host."
+                )
+            }
         }
-    }
 
     companion object {
         /** Eight hours: longer than any karaoke night, shorter than a forgotten phone. */

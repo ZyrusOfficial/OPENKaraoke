@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import com.openkaraoke.network.DiscoveryPacket
+import com.openkaraoke.network.HostServer
 import com.openkaraoke.network.LinkDiagnostics
 import com.openkaraoke.ui.components.DetailRow
 import com.openkaraoke.ui.components.EmptyState
@@ -103,6 +104,8 @@ fun LobbyScreen(
     localIpAddress: String?,
     initialGuestName: String,
     initialHostAddress: String,
+    /** The port this phone actually binds when hosting (8080 may already be taken). */
+    hostPort: Int = HostServer.DEFAULT_PORT,
     apiKeys: List<String>,
     /** Live state of each key (ready / out of quota / rejected). */
     apiKeyStatuses: List<ApiKeyPool.KeyStatus> = emptyList(),
@@ -161,6 +164,7 @@ fun LobbyScreen(
             if (mode == LobbyMode.Host) {
                 HostPanel(
                     localIpAddress = localIpAddress,
+                    hostPort = hostPort,
                     apiKeyCount = apiKeys.size,
                     hasPin = hasPin,
                     onStartHost = { onStartHost(displayName.trim().ifBlank { "Host" }) }
@@ -169,6 +173,7 @@ fun LobbyScreen(
                 JoinPanel(
                     displayName = displayName.ifBlank { "Guest" },
                     hostInput = hostInput,
+                    hostPort = hostPort,
                     onHostInputChange = { hostInput = it },
                     isConnecting = isConnecting,
                     nearbyRooms = nearbyRooms,
@@ -382,6 +387,8 @@ private fun ModeTab(
 @Composable
 private fun HostPanel(
     localIpAddress: String?,
+    /** Port shown in the room-address row: the one this phone will really bind. */
+    hostPort: Int,
     apiKeyCount: Int,
     hasPin: Boolean,
     onStartHost: () -> Unit,
@@ -404,7 +411,7 @@ private fun HostPanel(
             Column(modifier = Modifier.padding(Space.lg), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
                 DetailRow(
                     label = "Room address",
-                    value = localIpAddress?.let { "$it:8080" } ?: "No Wi-Fi — guests can't join",
+                    value = localIpAddress?.let { "$it:$hostPort" } ?: "No Wi-Fi — guests can't join",
                     mono = true,
                     valueColor = if (localIpAddress != null) MaterialTheme.colorScheme.onSurface
                     else MaterialTheme.colorScheme.error
@@ -458,6 +465,8 @@ private fun HostPanel(
 private fun JoinPanel(
     displayName: String,
     hostInput: String,
+    /** Port the manual-join hint names as this phone's default. */
+    hostPort: Int,
     onHostInputChange: (String) -> Unit,
     isConnecting: Boolean,
     nearbyRooms: List<DiscoveryPacket.Announcement>,
@@ -546,7 +555,7 @@ private fun JoinPanel(
             )
         }
         Text(
-            text = "Port 8080 unless the host's screen says otherwise.",
+            text = "Port $hostPort unless the host's screen says otherwise.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -618,7 +627,9 @@ private fun ApiKeysDialog(
     onDismiss: () -> Unit,
     onSave: (List<String>) -> Unit,
 ) {
-    val keys = remember { mutableStateListOf<String>().also { it.addAll(initialKeys) } }
+    // Keyed on initialKeys: the dialog outlives individual edits, and without the key a
+    // reopening dialog kept showing the list from its first composition forever.
+    val keys = remember(initialKeys) { mutableStateListOf<String>().also { it.addAll(initialKeys) } }
     var draft by remember { mutableStateOf("") }
     var reveal by remember { mutableStateOf(setOf<Int>()) }
 

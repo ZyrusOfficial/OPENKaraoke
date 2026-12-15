@@ -35,11 +35,16 @@ class PinThrottle(
     private var globalFailures = 0
     private var globalBlockedUntil = 0L
 
-    /** True when a guess *right now* would be considered. */
-    fun canAttempt(clientId: String, nowMs: Long): Verdict {
+    /**
+     * True when a guess *right now* would be considered.
+     *
+     * Synchronized like the rest: PIN checks arrive on IO threads (the host's message
+     * handler) while the settings screen reads state from the main thread.
+     */
+    fun canAttempt(clientId: String, nowMs: Long): Verdict = synchronized(this) {
         val globalWait = globalBlockedUntil - nowMs
         if (globalWait > 0) {
-            return Verdict(
+            return@synchronized Verdict(
                 allowed = false,
                 retryAfterMs = globalWait,
                 reason = "Too many wrong PINs. Try again in ${(globalWait + 999) / 1000}s."
@@ -49,14 +54,14 @@ class PinThrottle(
         if (state != null) {
             val wait = state.blockedUntil - nowMs
             if (wait > 0) {
-                return Verdict(
+                return@synchronized Verdict(
                     allowed = false,
                     retryAfterMs = wait,
                     reason = "Wrong PIN too often. Wait ${(wait + 999) / 1000}s."
                 )
             }
         }
-        return Verdict(allowed = true)
+        Verdict(allowed = true)
     }
 
     /**
@@ -64,12 +69,12 @@ class PinThrottle(
      *
      * @return the updated verdict, so the caller can tell the guest what to do next.
      */
-    fun recordResult(clientId: String, correct: Boolean, nowMs: Long): Verdict {
+    fun recordResult(clientId: String, correct: Boolean, nowMs: Long): Verdict = synchronized(this) {
         if (correct) {
             clients.remove(clientId)
             globalFailures = 0
             globalBlockedUntil = 0
-            return Verdict(allowed = true)
+            return@synchronized Verdict(allowed = true)
         }
         val state = clients.getOrPut(clientId) { ClientState() }
         state.failures++
@@ -78,7 +83,7 @@ class PinThrottle(
         if (globalFailures >= globalFailureLimit) {
             globalFailures = 0
             globalBlockedUntil = nowMs + lockoutMs
-            return Verdict(
+            return@synchronized Verdict(
                 allowed = false,
                 retryAfterMs = lockoutMs,
                 reason = "Wrong PIN too many times. Locked for ${lockoutMs / 1000}s."
@@ -90,14 +95,14 @@ class PinThrottle(
             var cooldown = baseCooldownMs shl (over - 1).coerceIn(0, 10)
             if (cooldown <= 0 || cooldown > maxCooldownMs) cooldown = maxCooldownMs
             state.blockedUntil = nowMs + cooldown
-            return Verdict(
+            return@synchronized Verdict(
                 allowed = false,
                 retryAfterMs = cooldown,
                 reason = "Wrong PIN. Wait ${(cooldown + 999) / 1000}s before trying again."
             )
         }
         val remaining = freeAttempts - state.failures
-        return Verdict(
+        Verdict(
             allowed = true,
             reason = if (remaining > 0) {
                 "Wrong PIN. $remaining ${if (remaining == 1) "try" else "tries"} left."
@@ -108,14 +113,16 @@ class PinThrottle(
     }
 
     fun forget(clientId: String) {
-        clients.remove(clientId)
+        synchronized(this) { clients.remove(clientId) }
     }
 
     /** Clears everything, e.g. when a new PIN is created. */
     fun reset() {
-        clients.clear()
-        globalFailures = 0
-        globalBlockedUntil = 0
+        synchronized(this) {
+            clients.clear()
+            globalFailures = 0
+            globalBlockedUntil = 0
+        }
     }
 
     companion object {

@@ -114,11 +114,4 @@ object LinkDiagnostics {
         val prefix = prefix24(address) ?: return null
         return "$prefix.255"
     }
-
-    /** Candidate guest-side addresses that were probably mistyped. */
-    fun looksLikeOwnAddress(hostIp: String?, guestIp: String?): Boolean {
-        val host = hostIp?.trim().orEmpty()
-        val guest = guestIp?.trim().orEmpty()
-        return host.isNotEmpty() && host == guest
-    }
 }

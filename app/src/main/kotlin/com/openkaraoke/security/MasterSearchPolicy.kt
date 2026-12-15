@@ -81,7 +81,4 @@ object MasterSearchPolicy {
                 else -> "Searching with the host's key."
             }
         }
-
-    /** Convenience for the caller that owns both facts. */
-    fun localKeyCount(pool: ApiKeyPool?): Int = pool?.size ?: 0
 }

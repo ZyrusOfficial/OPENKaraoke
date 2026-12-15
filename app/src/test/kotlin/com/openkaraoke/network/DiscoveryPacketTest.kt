@@ -90,14 +90,6 @@ class DiscoveryPacketTest {
     }
 
     @Test
-    fun `stale announcements are pruned`() {
-        val fresh = DiscoveryPacket.Announcement("A", "A", 8080, "", "1.1.1.1", receivedAtMs = 10_000)
-        val stale = DiscoveryPacket.Announcement("B", "B", 8080, "", "1.1.1.2", receivedAtMs = 1_000)
-        val kept = DiscoveryPacket.prune(mapOf("a" to fresh, "b" to stale), nowMs = 11_000, ttlMs = 5_000)
-        assertEquals(setOf("a"), kept.keys)
-    }
-
-    @Test
     fun `ranking puts the freshest first`() {
         val older = DiscoveryPacket.Announcement("A", "A", 8080, "", "1.1.1.1", receivedAtMs = 5)
         val newer = DiscoveryPacket.Announcement("B", "B", 8080, "", "1.1.1.2", receivedAtMs = 9)

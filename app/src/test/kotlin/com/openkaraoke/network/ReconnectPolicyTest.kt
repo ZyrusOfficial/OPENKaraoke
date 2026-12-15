@@ -1,7 +1,6 @@
 package com.openkaraoke.network
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
@@ -53,22 +52,6 @@ class ReconnectPolicyTest {
     fun `attempt numbers below one do not throw`() {
         assertTrue(policy.delayMs(0) > 0)
         assertTrue(policy.delayMs(-5) > 0)
-    }
-
-    @Test
-    fun `a bounded policy gives up but the default does not`() {
-        val bounded = ReconnectPolicy(maxAttempts = 3)
-        assertFalse(bounded.shouldGiveUp(1))
-        assertFalse(bounded.shouldGiveUp(2))
-        assertTrue(bounded.shouldGiveUp(3))
-        assertFalse(policy.shouldGiveUp(10_000))
-    }
-
-    @Test
-    fun `status line is readable`() {
-        val line = policy.statusLine(3, delayMs = 2_000)
-        assertTrue(line.contains("attempt 3"))
-        assertTrue(line.contains("2s"))
     }
 
     @Test

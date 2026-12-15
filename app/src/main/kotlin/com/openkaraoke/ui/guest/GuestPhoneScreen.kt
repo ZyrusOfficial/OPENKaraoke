@@ -106,6 +106,8 @@ import kotlin.math.roundToInt
 fun GuestPhoneScreen(
     roomState: RoomState = RoomState(roomId = "DEMO"),
     guestName: String = "Guest",
+    /** This phone's own guest id — identity for "you" in the member list, never the name. */
+    guestId: String = "",
     hostAddress: String = "",
     searchQuery: String = "",
     onSearchQueryChange: (String) -> Unit = {},
@@ -126,6 +128,8 @@ fun GuestPhoneScreen(
     linkRttMs: Long = 0,
     hasMasterControl: Boolean = false,
     masterMessage: String? = null,
+    /** Tone for [masterMessage]: Good for grants, Bad for denials/transport errors. */
+    masterMessageTone: Tone = Tone.Good,
     /** Where the last search actually ran; empty hides the note. */
     searchRouteNote: String = "",
     /** Master preference: spend this phone's own keys instead of the host's. */
@@ -136,6 +140,8 @@ fun GuestPhoneScreen(
     onRequestNext: () -> Unit = {},
     onSearchSongs: (String) -> Unit = {},
     onAddSong: (Song) -> Unit = {},
+    /** Songs currently queued; shown so a full queue is visible before tapping Add. */
+    queueCount: Int = -1,
     onToggleMic: () -> Unit = {},
     onPlayPause: () -> Unit = {},
     onSkip: () -> Unit = {},
@@ -200,8 +206,12 @@ fun GuestPhoneScreen(
                             tone = Tone.Bad
                         )
                     }
-                    if (masterMessage != null && hasMasterControl) {
-                        Banner(text = masterMessage, tone = Tone.Good)
+                    // Shown whenever a message is set, not only while holding master
+                    // control: transport denials (Tone.Bad) arrive precisely when the
+                    // guest does *not* hold it, and hiding those made every denied tap
+                    // look like a dead button.
+                    if (masterMessage != null) {
+                        Banner(text = masterMessage, tone = masterMessageTone)
                     }
 
                     when (tab) {
@@ -218,6 +228,7 @@ fun GuestPhoneScreen(
                             onSearch = onSearchSongs,
                             onAddSong = onAddSong,
                             helperNote = searchRouteNote,
+                            queueCount = queueCount,
                             modifier = Modifier.padding(horizontal = Space.lg, vertical = Space.md)
                         )
 
@@ -663,7 +674,7 @@ private fun RoomTab(
         item(key = "members") {
             MembersList(
                 roomState = roomState,
-                guestName = guestName,
+                selfGuestId = guestId,
                 hasMasterControl = hasMasterControl,
                 onKickGuest = onKickGuest
             )
@@ -875,13 +886,16 @@ private fun GuestRoomControls(
 @Composable
 private fun MembersList(
     roomState: RoomState,
-    guestName: String,
+    /** Id of this phone's guest. Compared by id, never by display name: two guests may
+     * share a name, and the name-compare version marked the *other* "Alex" as "(you)"
+     * and hid the remove button in the wrong place. */
+    selfGuestId: String,
     hasMasterControl: Boolean,
     onKickGuest: (guestId: String, name: String) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
         roomState.guests.forEach { guest ->
-            val isSelf = guest.name == guestName
+            val isSelf = guest.id == selfGuestId
             val isMasterGuest = roomState.masterGuestId == guest.id
             Row(
                 modifier = Modifier

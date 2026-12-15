@@ -16,7 +16,7 @@ class ApiKeyPoolTest {
     fun `ignores blank and too-short keys`() {
         val pool = ApiKeyPool(listOf("", "   ", "short", keyA))
         assertEquals(1, pool.size)
-        assertEquals(listOf(keyA), pool.keys())
+        assertEquals(listOf(keyA), pool.ordered(nowMs = 0))
     }
 
     @Test
@@ -32,7 +32,7 @@ class ApiKeyPoolTest {
     fun `remove drops a key`() {
         val pool = ApiKeyPool(listOf(keyA, keyB))
         assertTrue(pool.remove(keyB))
-        assertEquals(listOf(keyA), pool.keys())
+        assertEquals(listOf(keyA), pool.ordered(nowMs = 0))
         assertFalse(pool.remove("not-there"))
     }
 

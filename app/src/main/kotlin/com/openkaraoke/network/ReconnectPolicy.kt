@@ -22,7 +22,6 @@ class ReconnectPolicy(
     private val baseMs: Long = 400L,
     private val maxMs: Long = 8_000L,
     private val jitter: Double = 0.25,
-    private val maxAttempts: Int = 0, // 0 = keep trying forever
 ) {
 
     /** 1-based attempt number → delay in milliseconds. */
@@ -35,10 +34,4 @@ class ReconnectPolicy(
         val jittered = capped + (random.nextDouble() * 2.0 - 1.0) * spread
         return jittered.toLong().coerceIn(50L, maxMs + 50L)
     }
-
-    fun shouldGiveUp(attempt: Int): Boolean = maxAttempts > 0 && attempt >= maxAttempts
-
-    /** Short human line for the guest UI: "Reconnecting · attempt 3, retrying in 3s". */
-    fun statusLine(attempt: Int, delayMs: Long = delayMs(attempt)): String =
-        "Reconnecting… attempt $attempt, retrying in ${(delayMs / 1000).coerceAtLeast(1)}s"
 }

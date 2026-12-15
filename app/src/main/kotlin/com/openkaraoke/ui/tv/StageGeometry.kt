@@ -42,23 +42,6 @@ object StageGeometry {
         }
     }
 
-    /** Total vertical black bar space (top + bottom) for a container, in dp. */
-    fun verticalBarDp(widthDp: Float, heightDp: Float): Float {
-        if (widthDp <= 0f || heightDp <= 0f) return 0f
-        return (heightDp - letterbox(widthDp, heightDp).second).coerceAtLeast(0f)
-    }
-
-    /** Total horizontal black bar space (left + right) for a container, in dp. */
-    fun horizontalBarDp(widthDp: Float, heightDp: Float): Float {
-        if (widthDp <= 0f || heightDp <= 0f) return 0f
-        return (widthDp - letterbox(widthDp, heightDp).first).coerceAtLeast(0f)
-    }
-
-    /** Share of the container height that ends up as bars, 0..100. */
-    fun barPercent(widthDp: Float, heightDp: Float): Int {
-        if (widthDp <= 0f || heightDp <= 0f) return 0
-        return (verticalBarDp(widthDp, heightDp) / heightDp * 100f).roundToInt()
-    }
 }
 
 /**

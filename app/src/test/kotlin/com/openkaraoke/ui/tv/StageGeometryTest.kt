@@ -3,6 +3,11 @@ package com.openkaraoke.ui.tv
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
+/**
+ * Stage geometry: letterboxing (the box always fits, always 16:9) and the mirror
+ * squish. The old bar-percent helpers were deleted with their tests — letterbox
+ * already *is* the bar computation, just expressed as the box instead of the leftover.
+ */
 class StageGeometryTest {
 
     private val tolerance = 0.5f
@@ -13,8 +18,8 @@ class StageGeometryTest {
         val (w, h) = StageGeometry.letterbox(2400f, 1080f)
         assertEquals(1080f * 16f / 9f, w, tolerance)
         assertEquals(1080f, h, tolerance)
-        assertEquals(0f, StageGeometry.verticalBarDp(2400f, 1080f), tolerance)
-        assertEquals(2400f - w, StageGeometry.horizontalBarDp(2400f, 1080f), tolerance)
+        // Height is fully used → no vertical bars; width is what is left over.
+        assertEquals(0f, 1080f - h, tolerance)
     }
 
     @Test
@@ -23,8 +28,8 @@ class StageGeometryTest {
         val (w, h) = StageGeometry.letterbox(1080f, 2400f)
         assertEquals(1080f, w, tolerance)
         assertEquals(1080f * 9f / 16f, h, tolerance)
-        assertEquals(0f, StageGeometry.horizontalBarDp(1080f, 2400f), tolerance)
-        assertEquals(2400f - h, StageGeometry.verticalBarDp(1080f, 2400f), tolerance)
+        // Width is fully used → no horizontal bars.
+        assertEquals(0f, 1080f - w, tolerance)
     }
 
     @Test
@@ -32,19 +37,17 @@ class StageGeometryTest {
         val (w, h) = StageGeometry.letterbox(1920f, 1080f)
         assertEquals(1920f, w, tolerance)
         assertEquals(1080f, h, tolerance)
-        assertEquals(0, StageGeometry.barPercent(1920f, 1080f))
+        assertEquals(0f, 1920f - w, tolerance)
+        assertEquals(0f, 1080f - h, tolerance)
     }
 
     @Test
-    fun `bar percentage for a 19_5 by 9 phone`() {
-        // 2340 x 1080 = 2.166:1. A 16:9 box 1080 tall is 1920 wide, so the *width* is what
-        // is left over: there are no vertical bars at all for a wide screen. The old
-        // expectation of 7% was simply wrong and had been failing unnoticed, because the
-        // workflow ran tests with continue-on-error.
-        assertEquals(0, StageGeometry.barPercent(2340f, 1080f))
+    fun `a 19_5 by 9 phone letterboxes by width`() {
+        // 2340 x 1080 = 2.166:1. A 16:9 box 1080 tall is 1920 wide, so the *width* is
+        // what is left over: there are no vertical bars at all for a wide screen.
         val (w, h) = StageGeometry.letterbox(2340f, 1080f)
         assertEquals(1080f, h, tolerance)
-        assertEquals(420f, StageGeometry.horizontalBarDp(2340f, 1080f), tolerance)
+        assertEquals(420f, 2340f - w, tolerance)
         assertEquals(1080f * 16f / 9f, w, tolerance)
     }
 
@@ -54,14 +57,13 @@ class StageGeometryTest {
         val (w, h) = StageGeometry.letterbox(1080f, 2400f)
         assertEquals(1080f, w, tolerance)
         assertEquals(607.5f, h, tolerance)
-        assertEquals(2400f - h, StageGeometry.verticalBarDp(1080f, 2400f), tolerance)
+        assertEquals(1792.5f, 2400f - h, tolerance)
     }
 
     @Test
     fun `degenerate sizes are safe`() {
         assertEquals(0f, StageGeometry.letterbox(0f, 1080f).first)
         assertEquals(0f, StageGeometry.letterbox(1920f, 0f).second)
-        assertEquals(0, StageGeometry.barPercent(0f, 0f))
     }
 
     @Test

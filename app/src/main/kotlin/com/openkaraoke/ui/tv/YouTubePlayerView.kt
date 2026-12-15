@@ -78,14 +78,22 @@ fun YouTubePlayerView(
     onSongUnplayable: (reason: String) -> Unit = {},
     /** Softer signal: a mode failed, but another fallback is being tried. */
     onVideoError: (String) -> Unit = {},
-    /** True when the caller already knows this video cannot be embedded; skips mode 1. */
-    skipApiMode: Boolean = false
 ) {
     val latestOnEnded by rememberUpdatedState(onVideoEnded)
     val latestOnUnplayable by rememberUpdatedState(onSongUnplayable)
     val latestOnError by rememberUpdatedState(onVideoError)
 
-    var modeIndex by remember(videoId) { mutableStateOf(if (skipApiMode) 1 else 0) }
+    /*
+     * The id travels into an iframe URL, an inline script and a loadUrl — every one of
+     * those is a place a crafted id could break out of the markup. Restrict it to the
+     * characters a YouTube id is made of before any of that happens; the wire already
+     * validates ids, this is the last line before the WebView.
+     */
+    val safeVideoId = remember(videoId) {
+        videoId.filter { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }
+    }
+
+    var modeIndex by remember(videoId) { mutableStateOf(0) }
     val mode = PlaybackMode.entries[modeIndex]
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -113,17 +121,6 @@ fun YouTubePlayerView(
         }
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            webViewRef?.apply {
-                stopLoading()
-                loadUrl("about:blank")
-                destroy()
-            }
-            webViewRef = null
-        }
-    }
-
     // Watchdog: escalate if this mode never becomes ready.
     LaunchedEffect(mode, attempt, playerReady) {
         if (playerReady) return@LaunchedEffect
@@ -143,7 +140,7 @@ fun YouTubePlayerView(
         if (!playerReady) return@LaunchedEffect
         when (mode) {
             PlaybackMode.API -> {
-                val escapedId = videoId.replace("'", "")
+                val escapedId = safeVideoId
                 if (loadedVideoId != videoId) {
                     loadedVideoId = videoId
                     wv.evaluateJavascript(
@@ -168,7 +165,15 @@ fun YouTubePlayerView(
     }
 
     Box(modifier = modifier.background(androidx.compose.ui.graphics.Color.Black)) {
-        key(modeIndex, attempt) {
+        // The view lives inside the mode/attempt key, and its *own* DisposableEffect
+        // owns destruction. Without that, swapping keys (escalate → new mode) replaced
+        // the view while the factory silently overwrote webViewRef — the old WebView
+        // was detached but never destroyed, leaking a full web engine per fallback.
+        // FAILED drops the block too, which is how a crashed renderer gets destroyed
+        // instead of lingering behind the overlay.
+        if (status != PlayerStatus.FAILED) key(modeIndex, attempt) {
+            // Per-key holder: survives recompositions of this key, dies with the key.
+            val holder = remember { arrayOfNulls<WebView>(1) }
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { context ->
@@ -233,7 +238,11 @@ fun YouTubePlayerView(
                                 detail: RenderProcessGoneDetail?
                             ): Boolean {
                                 Log.e(TAG, "[$mode] renderer gone (crashed=${detail?.didCrash()})")
-                                webViewRef = null
+                                // Clear only if this is still the live view — a newer key
+                                // may already have installed its own. The dead WebView is
+                                // destroyed by the per-key DisposableEffect when the key
+                                // changes (escalate) or the block leaves (FAILED).
+                                if (view != null && webViewRef === view) webViewRef = null
                                 post { escalate("The video engine restarted.") }
                                 return true
                             }
@@ -284,18 +293,18 @@ fun YouTubePlayerView(
 
                         val html = when (mode) {
                             PlaybackMode.API -> buildApiHtml(
-                                videoId = videoId,
+                                videoId = safeVideoId,
                                 volume = (volume.coerceIn(0f, 1f) * 100f).roundToInt(),
                                 autoplay = isPlaying
                             )
                             PlaybackMode.PLAIN_IFRAME, PlaybackMode.NOCOOKIE -> buildIframeHtml(
-                                videoId = videoId,
+                                videoId = safeVideoId,
                                 host = if (mode == PlaybackMode.NOCOOKIE)
                                     "https://www.youtube-nocookie.com" else "https://www.youtube.com",
                                 autoplay = isPlaying
                             )
                             PlaybackMode.YOUTUBE_PAGE ->
-                                "https://www.youtube.com/watch?v=$videoId"
+                                "https://www.youtube.com/watch?v=$safeVideoId"
                         }
 
                         if (mode == PlaybackMode.YOUTUBE_PAGE) {
@@ -306,9 +315,23 @@ fun YouTubePlayerView(
                             )
                         }
                         webViewRef = this
-                    }
+                    }.also { holder[0] = it }
                 }
             )
+            DisposableEffect(Unit) {
+                onDispose {
+                    val wv = holder[0]
+                    holder[0] = null
+                    if (wv != null) {
+                        if (webViewRef === wv) webViewRef = null
+                        runCatching {
+                            wv.stopLoading()
+                            (wv.parent as? ViewGroup)?.removeView(wv)
+                            wv.destroy()
+                        }
+                    }
+                }
+            }
         }
 
         if (status == PlayerStatus.LOADING) {
@@ -403,7 +426,11 @@ private const val STAGE_CSS = """
  * for the API to talk to the frame at all; `host` lets us stay on youtube.com while
  * the page itself is served from a data URL.
  */
-private fun buildApiHtml(videoId: String, volume: Int, autoplay: Boolean): String = """
+private fun buildApiHtml(videoId: String, volume: Int, autoplay: Boolean): String {
+    // Last-line defence even though callers pass an already-filtered id: this string is
+    // spliced into a <script> block, so only YouTube's id alphabet may survive.
+    val id = videoId.filter { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }
+    return """
     <!DOCTYPE html>
     <html>
     <head>
@@ -415,7 +442,7 @@ private fun buildApiHtml(videoId: String, volume: Int, autoplay: Boolean): Strin
         <div id="stage"><div id="frame"><div id="player"></div></div></div>
         <script>
             var player = null;
-            var pendingVideo = '${videoId.replace("'", "")}';
+            var pendingVideo = '$id';
             var pendingPlay = ${if (autoplay) 1 else 0};
             var pendingVolume = $volume;
             var apiLoaded = false;
@@ -475,6 +502,7 @@ private fun buildApiHtml(videoId: String, volume: Int, autoplay: Boolean): Strin
     </body>
     </html>
 """.trimIndent()
+}
 
 /**
  * Modes 2 and 3: a bare embed iframe controlled by `postMessage` — no `iframe_api`

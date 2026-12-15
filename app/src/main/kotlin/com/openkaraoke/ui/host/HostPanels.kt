@@ -216,9 +216,18 @@ fun NextRequestCard(requester: String, onMoveOn: () -> Unit, onWait: () -> Unit)
  *
  * The chip list is deliberately plain: names, with a mic icon for anyone live. No avatars
  * (there are none), no initials-in-circles (they read as a stock template), no cards.
+ *
+ * When [onRemoveGuest] is supplied, each chip carries a remove affordance: the host must
+ * be able to take someone out of the room without handing a phone to the master guest.
+ * It opens the same two-step confirmation the master's list uses — removal is never one tap.
  */
 @Composable
-fun GuestStrip(roomState: RoomState, onOpenPin: () -> Unit, hasPin: Boolean) {
+fun GuestStrip(
+    roomState: RoomState,
+    onOpenPin: () -> Unit,
+    hasPin: Boolean,
+    onRemoveGuest: (guestId: String, name: String) -> Unit = { _, _ -> },
+) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -282,6 +291,18 @@ fun GuestStrip(roomState: RoomState, onOpenPin: () -> Unit, hasPin: Boolean) {
                                     contentDescription = "Has master control",
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(12.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(2.dp))
+                            IconButton(
+                                onClick = { onRemoveGuest(guest.id, guest.name) },
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = "Remove ${guest.name} from the room",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(13.dp)
                                 )
                             }
                         }

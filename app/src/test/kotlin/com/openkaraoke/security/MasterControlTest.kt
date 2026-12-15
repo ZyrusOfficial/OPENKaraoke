@@ -36,7 +36,7 @@ class MasterControlTest {
         control.grant("c2", "g2", "Bob", nowMs = 10)
         assertFalse(control.isHolder("c1", 20))
         assertTrue(control.isHolder("c2", 20))
-        assertEquals("Bob", control.holderName(20))
+        assertEquals("Bob", control.current(20)?.guestName)
     }
 
     @Test
@@ -77,7 +77,7 @@ class MasterControlTest {
     fun `revoke clears everything at once`() {
         control.grant("c1", "g1", "Alice", nowMs = 0)
         control.revoke()
-        assertNull(control.holderName(0))
+        assertNull(control.current(0))
         assertFalse(control.checkTransport("c1", 0).allowed)
     }
 

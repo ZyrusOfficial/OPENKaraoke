@@ -272,3 +272,104 @@ device). Both are now marked as accepted trade-offs rather than gaps.
 The structural weakness in `MainActivity` is **not** fixed. It is still a 1,900-line Activity;
 splitting it is a multi-session refactor, and pretending a few extracted helpers solved it
 would be the same kind of false confidence this audit existed to catch.
+
+## Round 11 — full critique: features, relations, approaches, every line
+
+Round 11 re-read the entire tree (every `.kt` in `app/src`), listed what exists, how the
+pieces depend on each other, which architectural bets were taken, and what each line
+actually does — then treated every finding as a bug to fix. Same rule as round 10: a
+finding that ships without a patch is not a finding, it is an excuse.
+
+### Feature inventory, and what is wrong with each
+
+| Feature | What it is | Critique |
+| --- | --- | --- |
+| Room hosting | TCP server, port walk 8080–8090, QR + token routing, beacon | Sound, but `broadcast()` reached sockets that had not joined — room state leaked to bystanders. Fixed: broadcasts now require a bound session. |
+| Guest join / reconnect | Join with protocol version, jittered backoff, supersede on reconnect | Two holes: an unjoined socket's `Leave` fell back to the payload's claimed `guestId` (evict anyone by naming them), and callbacks from a superseded `GuestClient` could stomp the session that replaced them. Both fixed (`?: return`, generation counter). |
+| Identity-by-socket | `SessionRegistry` binds socket ↔ guest once | Right idea, wrong plumbing: both of its `HashMap`s were mutated from per-client IO threads with no lock. Fixed: every method synchronises. |
+| Mic capture & transmit | Source ladder, echo gate, noise suppressor, transmit gate | `startLocked` reported success even when `startReading` failed (permission revoked mid-start) → dead capture with a green badge. Fixed: `startReading` returns `Boolean` and the ladder continues. The re-Join that refreshes the host's format also carried the *host's* stale token and no protocol version, and was sent after the `MicToggle` it would immediately undo. All three fixed. |
+| Audio playback | One `AudioTrack` per rate, jitter buffer, echo gate in the play path | `tracks` was a plain `HashMap` iterated from the main thread while the play thread mutates it — a `ConcurrentModificationException` waiting for a busy party. Fixed: `ConcurrentHashMap`. |
+| Master control | PIN grant bound to socket, 8 h TTL, denials spoken | The 8 h TTL expired silently: `current()` dropped the grant but `masterClientId` and `masterGuestId` kept claiming someone was in charge. Fixed: a 60 s sweep in `lifecycleScope` retires the grant and tells the room. `MasterControl`, `PinThrottle` and the registry were all unsynchronised across IO/main threads — now locked. |
+| Search | Route policy (local / host / master's own keys), per-request id guard | The id guard never applied to local searches (a late host answer clobbered fresh local results), host-mode searches had no guard at all, the route note went stale on local→host fallback, `SearchSongs` was unthrottled despite being the only quota-spending message, and `HostToClient.Error` (kick/transport denials) rendered as "Search failed" under the search box. All five fixed. |
+| Queue & requester authority | `requesterId`, `isCurrentSongRequester`, queue cap | Authority was already id-based (round 10); the queue itself had no bound — a guest could enqueue forever. Fixed: `RoomManager.MAX_QUEUE` (100), wire-level refusal with a sentence, and a visible count in the search panel. |
+| Member removal | Two-step confirm; master removes via wire, host… couldn't | The host console's guest strip had no remove affordance at all — the host had to hand their phone to the master guest to eject someone. Fixed: strip chips get a remove button wired into the same confirm dialog, executing host-side. The kicked phone's reason text also blamed "the host" even when the kicker was another guest — now neutral. |
+| TV output | Presentation vs mirrored stage, geometry, WebView player | `YouTubePlayerView` swapped WebViews on mode escalation while the factory silently overwrote the reference — the old engine was detached, never destroyed. Fixed: per-key `DisposableEffect` owns destruction; FAILED drops the view too. `videoId` also flowed into an iframe URL and inline script with only `'` stripped — now validated at the wire (`YouTubeApi.isValidVideoId`) and filtered again at the WebView. |
+| Discovery | UDP beacon, TTL prune, subnet broadcast | `heard` was written on the IO listener and cleared on the main thread with no synchronisation — a structural race on a `LinkedBlockingHashMap`'s internals. Fixed: one lock around put/prune/clear/snapshot. |
+| API keys | Pool rotation, quota parking, status dialog | Sound. Dead `keys()`/`fingerprint()` removed; the dialog's `remember {}` now keys on the list so it cannot show a stale snapshot. |
+| Onboarding / PIN | PBKDF2 vault, throttle, onboarding screen | No findings. |
+
+### Relations (who talks to whom), and where they leaked
+
+- **Host message loop ↔ shared state.** `handleHostClientMessage` runs per-client on IO
+  threads and mutates `SessionRegistry`, `PinThrottle`, `MasterControl` and `RoomManager`.
+  Only `RoomManager` had a lock. Now all four do.
+- **Guest callbacks ↔ activity state.** Four lambdas from `GuestClient` write
+  `appMode`, mic state and search state directly. A late `onDisconnected` from a dead
+  session landed *after* the replacement session connected and threw it back to the lobby.
+  Fixed with a generation counter; message application moved to `applyGuestMessage`.
+- **Kicked phone ↔ host.** `removeClient` queued "Removed" and closed immediately; the
+  writer was cancelled mid-queue, the frame never left, and the phone reconnected as if
+  nothing happened (twelve times if it had to). `disconnect` now uses a bounded
+  close-after-flush (200 ms); room teardown keeps the fast path.
+- **Banner ↔ message tone.** `masterMessage` was rendered only while
+  `hasMasterControl` and always `Tone.Good` — every denial (the case where the guest does
+  *not* hold control) was invisible. The banner now shows whenever a message exists, with
+  a tone, and revocation clears a stale grant message.
+- **Room address ↔ real port.** The lobby printed a hard-coded `:8080` even when the
+  server had walked to 8081. It now receives `boundHostPort`.
+
+### Approaches (the bets taken), and whether they hold
+
+| Approach | Verdict |
+| --- | --- |
+| Socket = identity, payload never trusted | Holds — but only now that the registry it runs on is synchronised and the `Leave` fallback to payload ids is gone. |
+| Denials are spoken, never silent | Held for transport, broke for `SetVolume` (silent deny) and for the guest banner (denials rendered in the wrong place). Both fixed. |
+| Bounded retry forever (no give-up) | Holds. The dead `shouldGiveUp`/`statusLine`/`maxAttempts` scaffolding implied a give-up policy that nothing implemented — deleted rather than left to rot. |
+| WebView escalation ladder (API → iframe → no-cookie → page) | Holds as a strategy; the resource lifecycle around it did not — now keyed and disposed per view. |
+| `isMinifyEnabled = false` for release | Deliberate and documented in `build.gradle.kts`: CI ships the debug-signed build, and R8 would need a kotlinx.serialization keep-rule pass to be safe. |
+| One Activity owns everything (`MainActivity` ~2,200 lines) | **Still true, still not fixed.** Round 11 extracted `applyGuestMessage` and `hostKick` because they were load-bearing for correctness, not as a refactor. The structural split remains a multi-session job, and claiming otherwise would be the false confidence this audit exists to catch. |
+| `getHostIpAddress` interface-priority heuristic; WebView half untestable | Unchanged accepted trade-offs from round 10. |
+
+### Line-level findings → fixes (all applied in this change)
+
+| # | Finding | Fix |
+| --- | --- | --- |
+| 1 | Kicked phone's "Removed" lost — `shutdown` drained nothing; KDoc claimed it flushed | `EdgeTransport.closeAfterFlush(200 ms)` used by `HostServer.disconnect` only; KDocs corrected |
+| 2 | Mic re-Join sent the host's stale `roomToken`, no `protocolVersion` | `guestRoomToken` stored at `connectAsGuest`, `roomToken` cleared in `stopHostMode`, version sent |
+| 3 | `MicToggle(true)` sent *before* the re-Join that resets it; reconnect Join stale | Join first, then toggle; `onConnected` re-asserts both when the streamer is live |
+| 4 | `Leave` fell back to payload `guestId` | `?: return` |
+| 5 | `broadcast()` reached unjoined sockets | Filter on `sessions.guestIdFor` |
+| 6 | `SessionRegistry`/`PinThrottle`/`MasterControl` mutated from IO threads unlocked | Locks on every method |
+| 7 | `AudioPlayer.tracks` `HashMap` cross-thread | `ConcurrentHashMap` |
+| 8 | `startLocked` returned true after a failed `startReading` | `Boolean` + continue ladder |
+| 9 | 8 h master TTL expired silently | 60 s sweep: clear + `MasterChanged` broadcast |
+| 10 | `SetVolume` denied silently | `HostToClient.Error` with the reason |
+| 11 | Old `GuestClient` callbacks stomped the new session | Generation counter; `applyGuestMessage` extracted |
+| 12 | Search: local route never set the request id; host search unguarded; stale route note; no `SearchSongs` throttle; denials rendered as search errors | All five: id on every search + guards, note follows the actual route, 1.5 s/socket + `query.take(200)` + key removal on disconnect, `Error` → banner with `Tone.Bad` |
+| 13 | Dead code with mapped tests | Deleted: `HostServer.isMaster`, `SessionRegistry.{sessions,size,isClaimAllowed,updateSampleRate}`, `MasterControl.holderName`, `MasterSearchPolicy.localKeyCount`, `ReconnectPolicy.{shouldGiveUp,statusLine,maxAttempts}`, `ApiKeyPool.{keys,fingerprint}`, `LinkDiagnostics.looksLikeOwnAddress`, `DiscoveryPacket.prune`, `StageGeometry.{barPercent,verticalBarDp,horizontalBarDp}`, `RoomManager.currentSongRequesterId`, `AudioPlayer.isActive`, `MicEchoGate.db`, `externalDisplayInfo`, `savedApiKey`, `HostToClient.SongAdded`, `EdgeTransport.audioDropped`, `skipApiMode` |
+| 14 | `readLoop` timeout comment claimed a timeout is not a drop | Comment now says what the code does: the `finally` closes either way |
+| 15 | `MembersList.isSelf` compared display names | `selfGuestId` param, compared by id |
+| 16 | Host console had no kick UI | `GuestStrip` remove affordance → shared confirm dialog → `hostKick` (host-side) vs `sendKick` (wire) |
+| 17 | Minors: `:8080` hard-coded (×2), `remember{}` stale keys, `heard` unsync, gate `close/reset` unsync, per-frame `copyOf` in `median`, name-based pending-next clear, kick text blamed the host, `var isMicOn`, shutdown on config-change recreate | All fixed (hostPort param, `remember(initialKeys)`, `heardLock`, `@Synchronized`, in-place sort, id-based clear + `clearPendingNextRequester`, neutral text, `val`, `isFinishing` guard) |
+| 18 | WebView leak on mode swap / renderer crash | Per-key `DisposableEffect` destroys; FAILED drops the block; identity-aware `webViewRef` clearing |
+| 19 | `skipApiMode` dead | Deleted |
+| 20 | `videoId` HTML/JS injection surface | `YouTubeApi.isValidVideoId` at the `AddSong` wire boundary + alphabet filter at the WebView and inside `buildApiHtml` |
+| 21 | `Theme.kt` both ternary branches `dynamicDarkColorScheme` | Light branch → `dynamicLightColorScheme` (+ import) |
+| 22 | Full-size thumbnail decode | Bounds pass + `inSampleSize` to ≤512 px |
+| 23 | Dead `SongAdded` / `savedApiKey` | Deleted (see 13) |
+| 24 | `isMinifyEnabled = false` | Documented trade-off comment in `build.gradle.kts`; no code change |
+| 25 | TvScreen / LocalStage / SongSearchPanel / QrCode / Common / StageGeometry / Manifest | Reviewed clean; tap-catcher accepted |
+| 26 | `RemoveSong`/`MoveSong`/`RequestQr` zero constructors | Messages + handlers deleted (wire-safe: both read loops drop undecodable frames) |
+| 27 | `AudioConfig` sent once, consumed as `Unit` | Message + send + handler deleted |
+| 28 | Deletion tests must move with the deletions | 10 test files edited in this change (map below) |
+| 29 | `addSong` uncapped, no count hint | `RoomManager.MAX_QUEUE = 100` + wire refusal + `queueCount` hint in `SongSearchPanel` + cap test |
+
+**Deletion-test map (finding 28):** `ReconnectPolicyTest` −2 tests (and the now-unused
+`assertFalse` import); `StageGeometryTest` rewritten around `letterbox`/mirror only;
+`SessionRegistryTest` rewritten around `guestIdFor`/`sessionFor` (−1 sample-rate test);
+`ApiKeyPoolTest` asserts via `ordered()`; `DiscoveryPacketTest` −prune test;
+`LinkDiagnosticsTest` −own-address test; `MasterControlTest`/`MasterRemovalTest` use
+`current()?.guestName`; `MasterSearchPolicyTest` −null-pool test; `RoomManagerTest` −1
+assertion, +1 new `MAX_QUEUE` cap test.
+
+**Test count:** 191 `@Test` after the round (196 − 7 deleted + 2 added).

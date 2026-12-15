@@ -71,10 +71,12 @@ import com.openkaraoke.network.HostAddress
 import com.openkaraoke.network.HostServer
 import com.openkaraoke.network.LinkDiagnostics
 import com.openkaraoke.network.RoomDiscovery
+import com.openkaraoke.room.RoomManager
 import com.openkaraoke.security.MasterControl
 import com.openkaraoke.security.MasterSearchPolicy
 import com.openkaraoke.security.PinStore
 import com.openkaraoke.security.PinVault
+import com.openkaraoke.ui.components.Tone
 import com.openkaraoke.ui.security.MasterControlScreen
 import com.openkaraoke.ui.security.PinOnboardingScreen
 import com.openkaraoke.ui.theme.ProvideWindowSize
@@ -85,9 +87,12 @@ import com.openkaraoke.ui.lobby.LobbyScreen
 import com.openkaraoke.ui.theme.OpenKaraokeTheme
 import com.openkaraoke.ui.tv.LocalStageScreen
 import com.openkaraoke.ui.tv.TvScreen
+import com.openkaraoke.youtube.YouTubeApi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
@@ -115,7 +120,6 @@ class MainActivity : ComponentActivity() {
 
     // Shared UI state
     private var localIpAddress by mutableStateOf<String?>(null)
-    private var savedApiKey by mutableStateOf("")
     private var savedApiKeys by mutableStateOf<List<String>>(emptyList())
     private var guestId: String = UUID.randomUUID().toString()
     private var guestName by mutableStateOf("Guest")
@@ -126,7 +130,6 @@ class MainActivity : ComponentActivity() {
     private var displayListener: DisplayManager.DisplayListener? = null
     private var tvPresentation: TvPresentation? = null
     private var hasExternalTv by mutableStateOf(false)
-    private var externalDisplayInfo by mutableStateOf("")
     private var tvOutputMode by mutableStateOf(TvOutputMode.MIRRORED_STAGE)
     private var showHostControlsSheet by mutableStateOf(false)
 
@@ -165,6 +168,13 @@ class MainActivity : ComponentActivity() {
 
     /** Random per-session token carried in the join QR, used to route guests. */
     private var roomToken: String = ""
+    /**
+     * The token this phone used to *join* a room as a guest. Kept apart from [roomToken]
+     * (the host's own token): enableMicStreaming re-Joins over the wire, and sending the
+     * host's stale token from a phone that used to host gets the Join bounced with
+     * "different room" — or worse, ejects a phone that had hosted earlier.
+     */
+    private var guestRoomToken: String = ""
 
     // --- networking reliability -------------------------------------------------
     /** The port the server actually bound (may differ from 8080 when it was taken). */
@@ -187,6 +197,8 @@ class MainActivity : ComponentActivity() {
     private var showPinEditor by mutableStateOf(false)
     /** Message shown to a guest after a master-control attempt. */
     private var masterMessage by mutableStateOf<String?>(null)
+    /** Tone for [masterMessage]: Good for grants, Bad for denials/transport errors. */
+    private var masterMessageTone by mutableStateOf(Tone.Good)
     private var masterDeniedRetryMs by mutableStateOf(0L)
     /** True when this guest currently holds master control. */
     private var hasMasterControl by mutableStateOf(false)
@@ -205,9 +217,21 @@ class MainActivity : ComponentActivity() {
 
     /** Name of the guest who asked the host to move on, cleared when it is actioned. */
     private var pendingNextRequester by mutableStateOf<String?>(null)
+    /**
+     * Id behind [pendingNextRequester]. Clearing by name alone wrongly keeps (or wrongly
+     * clears) priority when two guests share a display name.
+     */
+    private var pendingNextRequesterId: String? = null
 
     // Guest state
     private var guestClient: GuestClient? = null
+    /**
+     * Bumped whenever a new guest session starts or the old one is torn down. Callbacks
+     * from a superseded [GuestClient] capture their generation and no-op when it has moved
+     * on — otherwise a late onDisconnected from the old socket stomps the new session's
+     * state (appMode back to LOBBY, mic force-stopped) while it is still connecting.
+     */
+    private var guestGeneration: Int = 0
     private var guestRoomState by mutableStateOf(RoomState(roomId = "----"))
     private var connectedHostDisplay by mutableStateOf("")
     private var isConnectingGuest by mutableStateOf(false)
@@ -220,6 +244,13 @@ class MainActivity : ComponentActivity() {
     private var isSearching by mutableStateOf(false)
     private var searchError by mutableStateOf<String?>(null)
     private var activeSearchRequestId: String? = null
+    /** Sequence for host-mode searches (no wire id to compare against). */
+    private var hostSearchSeq: Int = 0
+    /**
+     * Last SearchSongs timestamp per client socket. SearchSongs is the only message that
+     * spends YouTube quota, so it — and only it — is rate-limited per client.
+     */
+    private val searchLastAtMs = ConcurrentHashMap<String, Long>()
 
     // Mic state (Guest)
     private var isMicOn by mutableStateOf(false)
@@ -270,12 +301,29 @@ class MainActivity : ComponentActivity() {
         needsPinOnboarding = pinStore.needsOnboarding()
         masterUsesOwnKeys = AppContainer.masterUsesOwnKeys(this)
         savedApiKeys = AppContainer.getSavedApiKeys(this)
-        savedApiKey = savedApiKeys.firstOrNull().orEmpty()
         forceMirroredStage = AppContainer.isForceMirroredStage(this)
         squashForMirror = AppContainer.isSquashForMirror(this)
         guestName = AppContainer.getSavedGuestName(this)
         localIpAddress = HostServer.getHostIpAddress(this)
         val lastHost = AppContainer.getLastHost(this)
+
+        // Master control expires on its own after 8 h, and nothing else notices an
+        // expiry: the grant vanishes from current() but masterClientId and the room's
+        // masterGuestId keep claiming someone is in charge. Sweep once a minute and
+        // tell the room when a grant dies quietly.
+        lifecycleScope.launch {
+            while (true) {
+                delay(MASTER_TTL_SWEEP_MS)
+                val server = hostServer ?: continue
+                if (server.masterClientId == null) continue
+                if (masterControl.current() != null) continue
+                // current() already discarded the expired grant; now retire the rest.
+                server.clearMaster()
+                val state = AppContainer.getRoomManager().setMasterGuest(null)
+                server.broadcast(HostToClient.MasterChanged(null, null))
+                broadcastState(state)
+            }
+        }
 
         setContent {
             OpenKaraokeTheme {
@@ -316,13 +364,13 @@ class MainActivity : ComponentActivity() {
                             broadcastState(state)
                         },
                         onSkip = {
-                            pendingNextRequester = null
+                            clearPendingNextRequester()
                             val state = AppContainer.getRoomManager().skipOrNext()
                             broadcastState(state)
                             noteAdvance(state)
                         },
                         pendingNextRequester = pendingNextRequester,
-                        onClearNextRequest = { pendingNextRequester = null },
+                        onClearNextRequest = { clearPendingNextRequester() },
                         displayDiagnostics = displayDiagnostics,
                         videoError = videoError,
                         autoAdvancePaused = autoAdvancePaused,
@@ -353,6 +401,8 @@ class MainActivity : ComponentActivity() {
                         isSearching = isSearching,
                         searchError = searchError,
                         onSearchSongs = { query -> performHostSearch(query) },
+                        queueCount = hostRoomState.queue.size,
+                        onRemoveGuest = { targetId, name -> confirmKick(targetId, name) },
                         onAddSong = { song ->
                             val state = AppContainer.getRoomManager().addSong(song, guestName)
                             broadcastState(state)
@@ -410,7 +460,7 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(currentVideoId) {
                     videoError = null
                     fallbackSwapped = false
-                    pendingNextRequester = null
+                    clearPendingNextRequester()
                 }
 
                 /**
@@ -509,7 +559,15 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                         confirmButton = {
-                            TextButton(onClick = { sendKick(targetId) }) {
+                            // Same two-step confirmation either way; only the execution
+                            // differs — a master's request rides the wire, the host's own
+                            // removal runs locally (this phone *is* the host).
+                            TextButton(
+                                onClick = {
+                                    if (appMode == AppMode.HOST) hostKick(targetId)
+                                    else sendKick(targetId)
+                                }
+                            ) {
                                 Text("Remove", color = MaterialTheme.colorScheme.error)
                             }
                         },
@@ -575,6 +633,10 @@ class MainActivity : ComponentActivity() {
                             localIpAddress = localIpAddress,
                             initialGuestName = guestName,
                             initialHostAddress = lastHost,
+                            // The room-address row and the manual-join hint must show the
+                            // port this phone actually binds (8080 may already be taken),
+                            // not a hard-coded default.
+                            hostPort = boundHostPort,
                             apiKeys = savedApiKeys,
                             apiKeyStatuses = remember(savedApiKeys) {
                                 AppContainer.getYouTubeApi(this).keyStatuses()
@@ -591,7 +653,6 @@ class MainActivity : ComponentActivity() {
                             onSaveApiKeys = { keys ->
                                 AppContainer.saveApiKeys(this, keys)
                                 savedApiKeys = AppContainer.getSavedApiKeys(this)
-                                savedApiKey = savedApiKeys.firstOrNull().orEmpty()
                             },
                             onStartHost = { name ->
                                 AppContainer.saveGuestName(this, name)
@@ -665,6 +726,7 @@ class MainActivity : ComponentActivity() {
                         GuestPhoneScreen(
                             roomState = guestRoomState,
                             guestName = guestName,
+                            guestId = guestId,
                             hostAddress = connectedHostDisplay,
                             searchQuery = searchQuery,
                             onSearchQueryChange = { searchQuery = it },
@@ -685,8 +747,10 @@ class MainActivity : ComponentActivity() {
                             linkRttMs = guestRttMs,
                             hasMasterControl = hasMasterControl,
                             masterMessage = masterMessage,
+                            masterMessageTone = masterMessageTone,
                             searchRouteNote = searchRouteNote,
                             masterUsesOwnKeys = masterUsesOwnKeys,
+                            queueCount = guestRoomState.queue.size,
                             onToggleMasterUsesOwnKeys = { enabled ->
                                 masterUsesOwnKeys = enabled
                                 AppContainer.setMasterUsesOwnKeys(this, enabled)
@@ -770,6 +834,9 @@ class MainActivity : ComponentActivity() {
                 // A dropped socket takes its permissions with it: a guest who walks out of
                 // range must type the PIN again before touching the room.
                 pinStore.forgetClient(clientId)
+                // Its search rate-limit slot goes with it: a fresh connection from the
+                // same phone is a new client and should not inherit an old cooldown.
+                searchLastAtMs.remove(clientId)
                 val lostMaster = masterControl.current()?.clientId == clientId
                 if (lostMaster) {
                     masterControl.onClientGone(clientId)
@@ -823,6 +890,10 @@ class MainActivity : ComponentActivity() {
         hostServer = null
         stopService(Intent(this, AudioPlaybackService::class.java))
         AppContainer.getRoomManager().reset()
+        // The host's token dies with the room. Leaving it set made a later guest-mode
+        // mic re-Join send *this phone's old host token*, which the new host rejects
+        // as "a different room" — ejecting the phone that had hosted earlier.
+        roomToken = ""
         clearSearchState()
         showHostControlsSheet = false
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -937,44 +1008,38 @@ class MainActivity : ComponentActivity() {
                 }
                 val state = rm.reconnectGuest(clientId, message.guestId, message.guestName)
                 server?.sendToClient(clientId, HostToClient.Joined(message.guestId, state))
-                server?.sendToClient(
-                    clientId,
-                    HostToClient.AudioConfig(
-                        sampleRate = NetworkProtocol.PROTOCOL_SAMPLE_RATE,
-                        frameSamples = NetworkProtocol.FRAME_SAMPLES
-                    )
-                )
                 broadcastState(state)
             }
 
             is ClientToHost.Leave -> {
-                val guestId = server?.sessions?.guestIdFor(clientId) ?: message.guestId
+                // Unjoined socket: ignore. Falling back to the payload's guestId would let
+                // any connected socket evict anyone by naming them.
+                val guestId = server?.sessions?.guestIdFor(clientId) ?: return
                 rm.leaveGuest(guestId)
                 broadcastState(rm.state.value)
             }
 
             is ClientToHost.AddSong -> {
                 val guestId = server?.sessions?.guestIdFor(clientId) ?: return
-                val senderName = rm.guestNameFor(guestId) ?: "Guest"
                 // The id travels with the song so a later authority check never has to
                 // guess from a name. The socket's identity wins over the payload's claim.
+                // Validate the video id at the wire boundary: it lands in an iframe URL
+                // and an inline script on the host's WebView.
+                if (!YouTubeApi.isValidVideoId(message.song.videoId)) {
+                    server?.sendToClient(clientId, HostToClient.Error("That video link is not valid."))
+                    return
+                }
+                val roomNow = rm.state.value
+                if (roomNow.currentSong != null && roomNow.queue.size >= RoomManager.MAX_QUEUE) {
+                    server?.sendToClient(
+                        clientId,
+                        HostToClient.Error("The queue is full (${RoomManager.MAX_QUEUE} songs). Remove something first.")
+                    )
+                    return
+                }
+                val senderName = rm.guestNameFor(guestId) ?: "Guest"
                 val state = rm.addSong(message.song, senderName, addedById = guestId)
                 broadcastState(state)
-            }
-
-            /*
-             * Playlist edits. A guest may already reorder/remove freely (the queue is
-             * shared, like a piece of paper passed around), so master control adds nothing
-             * here — the *member* removal below is the new authority.
-             */
-            is ClientToHost.RemoveSong -> {
-                if (server?.sessions?.guestIdFor(clientId) == null) return
-                broadcastState(rm.removeSong(message.position))
-            }
-
-            is ClientToHost.MoveSong -> {
-                if (server?.sessions?.guestIdFor(clientId) == null) return
-                broadcastState(rm.moveSong(message.fromPosition, message.toPosition))
             }
 
             /*
@@ -993,7 +1058,7 @@ class MainActivity : ComponentActivity() {
 
             is ClientToHost.Skip -> {
                 if (masterControl.isHolder(clientId)) {
-                    pendingNextRequester = null
+                    clearPendingNextRequester()
                     val advanced = rm.skipOrNext()
                     broadcastState(advanced)
                     noteAdvance(advanced)
@@ -1011,6 +1076,7 @@ class MainActivity : ComponentActivity() {
                  */
                 if (rm.isCurrentSongRequester(guestId)) {
                     pendingNextRequester = rm.guestNameFor(guestId) ?: "Guest"
+                    pendingNextRequesterId = guestId
                 }
             }
 
@@ -1019,6 +1085,10 @@ class MainActivity : ComponentActivity() {
                     val state = rm.setVolume(message.level)
                     AppContainer.getAudioPlayer(applicationContext).setVolume(state.volume)
                     broadcastState(state)
+                } else {
+                    // Denials are never silent: a volume slider that does nothing makes
+                    // the player think the host's phone is broken.
+                    server?.sendToClient(clientId, HostToClient.Error(masterControl.checkTransport(clientId).reason))
                 }
             }
 
@@ -1083,7 +1153,10 @@ class MainActivity : ComponentActivity() {
                     // at once is a normal race and not worth a scary message.
                     return
                 }
-                val reasonText = message.reason.ifBlank { "The host removed you from the room." }
+                // Neutral wording: the kicker is another *guest* (master control), not
+                // the host — blaming "the host" makes the removed phone accuse the wrong
+                // person when it rejoins.
+                val reasonText = message.reason.ifBlank { "You were removed from the room." }
                 val targetSocket = server?.sessions?.clientIdForGuest(targetGuestId)
                 if (targetSocket != null) {
                     server?.removeClient(targetSocket, reasonText)
@@ -1094,7 +1167,9 @@ class MainActivity : ComponentActivity() {
                 val afterKick = rm.leaveGuest(targetGuestId)
                 server?.broadcast(HostToClient.MasterChanged(afterKick.masterGuestId, afterKick.masterGuestName))
                 broadcastState(afterKick)
-                if (targetName == pendingNextRequester) pendingNextRequester = null
+                // Clear by id, not by name: two guests may share a display name, and the
+                // wrong one would keep its "next" priority after the right one was removed.
+                if (targetGuestId == pendingNextRequesterId) clearPendingNextRequester()
             }
 
             is ClientToHost.Ping -> Unit // answered by HostServer itself
@@ -1104,20 +1179,33 @@ class MainActivity : ComponentActivity() {
                 broadcastState(rm.setMicState(guestId, message.isOn))
             }
 
-            is ClientToHost.RequestQr -> {
-                // Anyone in the room may ask for the join code: a late arrival needs it.
-                // Only a *joined* guest, and the host can still hide it again.
-                if (server?.sessions?.guestIdFor(clientId) == null) return
-                broadcastState(rm.setQrVisible(true))
-            }
-
             is ClientToHost.SearchSongs -> {
                 val guestId = server?.sessions?.guestIdFor(clientId) ?: return
                 if (guestId.isBlank()) return
+                // SearchSongs is the only message that spends YouTube quota, and nothing
+                // else rate-limits it: one search per socket every 1.5 s, plus a query cap
+                // so a huge paste cannot turn into a huge bill.
+                val nowMs = System.currentTimeMillis()
+                val lastMs = searchLastAtMs[clientId] ?: 0L
+                if (nowMs - lastMs < SEARCH_MIN_INTERVAL_MS) {
+                    server?.sendToClient(
+                        clientId,
+                        HostToClient.SearchResults(
+                            requestId = message.requestId,
+                            songs = emptyList(),
+                            error = "Hang on — one search every couple of seconds.",
+                            searchedByHost = true,
+                            hostKeyCount = AppContainer.getYouTubeApi(applicationContext).keyCount()
+                        )
+                    )
+                    return
+                }
+                searchLastAtMs[clientId] = nowMs
+                val query = message.query.take(200)
                 lifecycleScope.launch {
                     val result = runCatching {
                         AppContainer.getYouTubeApi(applicationContext)
-                            .search(message.query)
+                            .search(query)
                             .map { it.toSong() }
                     }
                     val api = AppContainer.getYouTubeApi(applicationContext)
@@ -1214,8 +1302,8 @@ class MainActivity : ComponentActivity() {
 
             if (target != null) {
                 hasExternalTv = true
-                externalDisplayInfo = "id=${target.displayId} ${target.name} ${target.mode?.physicalWidth}x${target.mode?.physicalHeight}"
-                Log.i(TAG, "External TV selected: $externalDisplayInfo")
+                val info = "id=${target.displayId} ${target.name} ${target.mode?.physicalWidth}x${target.mode?.physicalHeight}"
+                Log.i(TAG, "External TV selected: $info")
                 // Skip auto-showing on displays the platform will reject anyway.
                 val flag = (target.flags and Display.FLAG_PRESENTATION) != 0
                 val private = (target.flags and Display.FLAG_PRIVATE) != 0
@@ -1225,7 +1313,6 @@ class MainActivity : ComponentActivity() {
                 }
             } else {
                 hasExternalTv = false
-                externalDisplayInfo = ""
                 Log.i(TAG, "No external display found — using mirrored-stage fallback")
                 dismissTvPresentation()
             }
@@ -1278,7 +1365,6 @@ class MainActivity : ComponentActivity() {
         displayListener = null
         displayManager = null
         hasExternalTv = false
-        externalDisplayInfo = ""
         tvOutputMode = TvOutputMode.MIRRORED_STAGE
         dismissTvPresentation()
     }
@@ -1434,11 +1520,15 @@ class MainActivity : ComponentActivity() {
         if (query.isBlank()) return
         isSearching = true
         searchError = null
+        // Host-side searches have no wire requestId to compare against, so a sequence
+        // number stands in: an older search finishing late must not overwrite a newer one.
+        val seq = ++hostSearchSeq
         lifecycleScope.launch {
             val res = runCatching {
                 AppContainer.getYouTubeApi(applicationContext).search(query).map { it.toSong() }
             }
             withContext(Dispatchers.Main) {
+                if (seq != hostSearchSeq) return@withContext
                 isSearching = false
                 res.fold(
                     onSuccess = { searchResults = it },
@@ -1493,7 +1583,13 @@ class MainActivity : ComponentActivity() {
         discovery.stopListening()
 
         guestClient?.disconnect()
+        // Invalidate the old session's callbacks *before* the new one exists: the old
+        // client's onDisconnected/onServerMessage can still fire on its own thread after
+        // disconnect() returns, and without this they stomp the session that replaced them.
+        guestGeneration++
+        val gen = guestGeneration
         val requestedRoom = parseRoomToken(rawHostInput).orEmpty()
+        guestRoomToken = requestedRoom
         val client = GuestClient(
             hostAddress = hostIp,
             port = port,
@@ -1502,107 +1598,58 @@ class MainActivity : ComponentActivity() {
             guestName = name.ifBlank { "Guest" },
             sampleRate = AppContainer.getMicStreamer().currentSampleRate(),
             onConnected = {
-                isConnectingGuest = false
-                isReconnectingGuest = false
-                linkProblem = null
-                appMode = AppMode.GUEST
-            },
-            onReconnecting = { attempt ->
-                isReconnectingGuest = true
-                reconnectAttempt = attempt
-            },
-            onServerMessage = { msg ->
-                when (msg) {
-                    is HostToClient.Joined -> {
-                        guestRoomState = msg.roomState
-                    }
-                    is HostToClient.RoomStateUpdate -> {
-                        guestRoomState = msg.roomState
-                    }
-                    is HostToClient.SearchResults -> {
-                        if (msg.requestId == activeSearchRequestId) {
-                            isSearching = false
-                            searchResults = msg.songs
-                            searchError = msg.error
-                            if (msg.hostKeyCount > 0) hostKeyCount = msg.hostKeyCount
-                            if (msg.searchedByHost && searchRouteNote.isBlank()) {
-                                searchRouteNote = MasterSearchPolicy.describe(
-                                    MasterSearchPolicy.Route.HOST, hasMasterControl, msg.hostKeyCount
-                                )
-                            }
-                        }
-                    }
-                    is HostToClient.Error -> {
-                        searchError = msg.message
-                    }
-                    is HostToClient.SongAdded -> Unit
-                    is HostToClient.AudioConfig -> Unit
-                    is HostToClient.Pong -> Unit // measured inside GuestClient
-                    is HostToClient.MasterGranted -> {
-                        hasMasterControl = true
-                        masterMessage = "You have master control. Play, skip and volume are on your phone now."
-                        masterDeniedRetryMs = 0
-                    }
-                    is HostToClient.MasterDenied -> {
-                        hasMasterControl = false
-                        masterMessage = msg.reason
-                        masterDeniedRetryMs = msg.retryAfterMs
-                    }
-                    is HostToClient.MasterChanged -> {
-                        // Somebody else's PIN beat ours, or they handed it back.
-                        if (msg.guestId == null || msg.guestId != guestId) {
-                            hasMasterControl = false
-                        }
-                    }
-                    is HostToClient.Removed -> {
-                        /*
-                         * Being removed is *not* a network failure. Without this branch the
-                         * guest would reconnect with jittered backoff, re-join the same
-                         * room, and the master would have to remove them twelve times.
-                         * So: stop reconnecting, say why, and land in the lobby.
-                         */
-                        wasRemovedReason = msg.reason.ifBlank { "You were removed from the room." }
-                        hasMasterControl = false
-                        masterMessage = null
-                        disableMicStreaming(notifyHost = false)
-                        guestClient?.leaveForGood()
-                        guestClient = null
-                        isConnectingGuest = false
-                        isReconnectingGuest = false
-                        appMode = AppMode.LOBBY
-                    }
-                    is HostToClient.JoinRejected -> {
-                        // A different room owns this QR, or this APK is too old.
-                        connectionError = msg.reason
-                        linkProblem = LinkDiagnostics.Verdict(
-                            LinkDiagnostics.Severity.PROBLEM,
-                            msg.reason,
-                            if (msg.needsUpdate) "Install the newest APK from the release page, then join again."
-                            else "Scan the QR code that is on the TV right now."
+                if (gen == guestGeneration) {
+                    isConnectingGuest = false
+                    isReconnectingGuest = false
+                    linkProblem = null
+                    appMode = AppMode.GUEST
+                    // A reconnect re-sent the constructor's Join — sampled when the session
+                    // started, so possibly a stale rate after a mic rate switch — and the
+                    // host clears isMicOn on *every* Join (see reconnectGuest). If the mic
+                    // is live, re-assert both or the badge lies while audio keeps flowing.
+                    val streamer = AppContainer.getMicStreamer()
+                    if (streamer.isActive()) {
+                        guestClient?.send(
+                            ClientToHost.Join(
+                                guestName = guestName,
+                                guestId = guestId,
+                                roomToken = guestRoomToken,
+                                sampleRate = streamer.currentSampleRate(),
+                                protocolVersion = NetworkProtocol.PROTOCOL_VERSION
+                            )
                         )
-                        guestClient?.disconnect()
-                        guestClient = null
-                        appMode = AppMode.LOBBY
+                        guestClient?.send(ClientToHost.MicToggle(true, guestId))
                     }
                 }
             },
+            onReconnecting = { attempt ->
+                if (gen == guestGeneration) {
+                    isReconnectingGuest = true
+                    reconnectAttempt = attempt
+                }
+            },
+            onServerMessage = { msg ->
+                if (gen == guestGeneration) applyGuestMessage(msg)
+            },
             onDisconnected = { reason ->
-                isConnectingGuest = false
-                isReconnectingGuest = false
-                // Capture is bound to the socket: the host would drop the frames anyway,
-                // and a hot mic with no receiver is exactly how feedback starts.
-                disableMicStreaming(notifyHost = false)
-                if (appMode == AppMode.GUEST) {
-                    appMode = AppMode.LOBBY
-                    connectionError = reason ?: "Disconnected from host"
-                    linkProblem = LinkDiagnostics.afterFailure(
-                        LinkDiagnostics.compare(hostIp, localIpAddress)
-                    )
-                } else if (!reason.isNullOrBlank()) {
-                    connectionError = reason
-                    linkProblem = LinkDiagnostics.afterFailure(
-                        LinkDiagnostics.compare(hostIp, localIpAddress)
-                    )
+                if (gen == guestGeneration) {
+                    isConnectingGuest = false
+                    isReconnectingGuest = false
+                    // Capture is bound to the socket: the host would drop the frames anyway,
+                    // and a hot mic with no receiver is exactly how feedback starts.
+                    disableMicStreaming(notifyHost = false)
+                    if (appMode == AppMode.GUEST) {
+                        appMode = AppMode.LOBBY
+                        connectionError = reason ?: "Disconnected from host"
+                        linkProblem = LinkDiagnostics.afterFailure(
+                            LinkDiagnostics.compare(hostIp, localIpAddress)
+                        )
+                    } else if (!reason.isNullOrBlank()) {
+                        connectionError = reason
+                        linkProblem = LinkDiagnostics.afterFailure(
+                            LinkDiagnostics.compare(hostIp, localIpAddress)
+                        )
+                    }
                 }
             }
         )
@@ -1610,7 +1657,103 @@ class MainActivity : ComponentActivity() {
         client.connect()
     }
 
+    /**
+     * Applies one host→guest message to the UI state.
+     *
+     * Extracted from the [GuestClient] constructor lambda so the connect path can
+     * generation-guard it: a message delivered by a superseded session must not
+     * stomp the state of the session that replaced it.
+     */
+    private fun applyGuestMessage(msg: HostToClient) {
+        when (msg) {
+            is HostToClient.Joined -> {
+                guestRoomState = msg.roomState
+            }
+            is HostToClient.RoomStateUpdate -> {
+                guestRoomState = msg.roomState
+            }
+            is HostToClient.SearchResults -> {
+                if (msg.requestId == activeSearchRequestId) {
+                    isSearching = false
+                    searchResults = msg.songs
+                    searchError = msg.error
+                    if (msg.hostKeyCount > 0) hostKeyCount = msg.hostKeyCount
+                    // The note always follows the route the answer actually came
+                    // from — a local search that fell back to the host must not
+                    // keep claiming "this phone's keys", and the key count in the
+                    // note is only known once the response arrives.
+                    if (msg.searchedByHost) {
+                        searchRouteNote = MasterSearchPolicy.describe(
+                            MasterSearchPolicy.Route.HOST, hasMasterControl, msg.hostKeyCount
+                        )
+                    }
+                }
+            }
+            is HostToClient.Error -> {
+                // Transport/permission denials belong on the Room banner, not
+                // under the search field — a kicked-refusal rendered as
+                // "Search failed" makes the search look broken.
+                masterMessage = msg.message
+                masterMessageTone = Tone.Bad
+            }
+            is HostToClient.Pong -> Unit // measured inside GuestClient
+            is HostToClient.MasterGranted -> {
+                hasMasterControl = true
+                masterMessage = "You have master control. Play, skip and volume are on your phone now."
+                masterMessageTone = Tone.Good
+                masterDeniedRetryMs = 0
+            }
+            is HostToClient.MasterDenied -> {
+                hasMasterControl = false
+                masterMessage = msg.reason
+                masterMessageTone = Tone.Bad
+                masterDeniedRetryMs = msg.retryAfterMs
+            }
+            is HostToClient.MasterChanged -> {
+                // Somebody else's PIN beat ours, or they handed it back.
+                if (msg.guestId == null || msg.guestId != guestId) {
+                    hasMasterControl = false
+                    // Drop the stale "you have master control" banner too — the
+                    // banner shows whenever a message is set, so a surviving good
+                    // message would lie after the grant is gone.
+                    masterMessage = null
+                }
+            }
+            is HostToClient.Removed -> {
+                /*
+                * Being removed is *not* a network failure. Without this branch the
+                * guest would reconnect with jittered backoff, re-join the same
+                * room, and the master would have to remove them twelve times.
+                * So: stop reconnecting, say why, and land in the lobby.
+                */
+                wasRemovedReason = msg.reason.ifBlank { "You were removed from the room." }
+                hasMasterControl = false
+                masterMessage = null
+                disableMicStreaming(notifyHost = false)
+                guestClient?.leaveForGood()
+                guestClient = null
+                isConnectingGuest = false
+                isReconnectingGuest = false
+                appMode = AppMode.LOBBY
+            }
+            is HostToClient.JoinRejected -> {
+                // A different room owns this QR, or this APK is too old.
+                connectionError = msg.reason
+                linkProblem = LinkDiagnostics.Verdict(
+                    LinkDiagnostics.Severity.PROBLEM,
+                    msg.reason,
+                    if (msg.needsUpdate) "Install the newest APK from the release page, then join again."
+                    else "Scan the QR code that is on the TV right now."
+                )
+                guestClient?.disconnect()
+                guestClient = null
+                appMode = AppMode.LOBBY
+            }
+        }
+    }
+
     private fun disconnectGuest() {
+        guestGeneration++ // any callback still in flight from this session is now stale
         disableMicStreaming(notifyHost = true)
         guestClient?.send(ClientToHost.Leave(guestId))
         guestClient?.disconnect()
@@ -1640,10 +1783,34 @@ class MainActivity : ComponentActivity() {
             ClientToHost.KickGuest(
                 targetGuestId = targetGuestId,
                 guestId = guestId,
-                reason = "The host removed you from the room."
+                // Neutral: the kicker is the master guest, not the host. Blaming "the
+                // host" in the removed phone's own lobby text accuses the wrong person.
+                reason = "You were removed from the room."
             )
         )
         kickTarget = null
+    }
+
+    /**
+     * Host-side member removal: this phone *is* the room, so it does the same bookkeeping
+     * the KickGuest handler does on the wire, directly. Reachable from the guest strip
+     * in the host console via the shared [kickTarget] confirmation dialog.
+     */
+    private fun hostKick(targetGuestId: String) {
+        kickTarget = null
+        val server = hostServer ?: return
+        val rm = AppContainer.getRoomManager()
+        val targetName = rm.guestNameFor(targetGuestId) ?: return
+        val targetSocket = server.sessions.clientIdForGuest(targetGuestId)
+        if (targetSocket != null) {
+            // Queues the neutral "Removed" frame and flushes it before the socket dies.
+            server.removeClient(targetSocket, "You were removed from the room.")
+        }
+        val afterKick = rm.leaveGuest(targetGuestId)
+        server.broadcast(HostToClient.MasterChanged(afterKick.masterGuestId, afterKick.masterGuestName))
+        broadcastState(afterKick)
+        if (targetGuestId == pendingNextRequesterId) clearPendingNextRequester()
+        Log.i(TAG, "Host removed guest $targetName ($targetGuestId)")
     }
 
     /**
@@ -1693,6 +1860,12 @@ class MainActivity : ComponentActivity() {
         if (query.isBlank()) return
         isSearching = true
         searchError = null
+        // Every search claims the id up front — including LOCAL ones, which never hit
+        // the wire. Without that, a local search left the previous host-search id in
+        // place, so a late answer to the *old* query passed the guard and clobbered the
+        // fresh local results.
+        val reqId = UUID.randomUUID().toString()
+        activeSearchRequestId = reqId
 
         val localApi = AppContainer.getYouTubeApi(applicationContext)
         val route = MasterSearchPolicy.route(
@@ -1707,6 +1880,8 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch {
                 val res = runCatching { localApi.search(query).map { it.toSong() } }
                 withContext(Dispatchers.Main) {
+                    // The user may have typed something else while this ran.
+                    if (reqId != activeSearchRequestId) return@withContext
                     isSearching = false
                     res.fold(
                         onSuccess = { searchResults = it },
@@ -1732,6 +1907,11 @@ class MainActivity : ComponentActivity() {
     private fun hostSearch(query: String) {
         val reqId = UUID.randomUUID().toString()
         activeSearchRequestId = reqId
+        // The note follows the route actually taken: a LOCAL search that fell back to
+        // the host must stop claiming "this phone's keys" the moment the wire is used.
+        searchRouteNote = MasterSearchPolicy.describe(
+            MasterSearchPolicy.Route.HOST, hasMasterControl, hostKeyCount
+        )
         guestClient?.send(ClientToHost.SearchSongs(query, reqId, guestId))
     }
 
@@ -1782,17 +1962,22 @@ class MainActivity : ComponentActivity() {
             micError = null
             micCapture = streamer.capture
             micNeedsHeadphones = !hasHeadphonesOrBluetooth()
-            guestClient?.send(
-                ClientToHost.MicToggle(true, guestId)
-            )
-            // Tell the host the new capture format (mic toggled after joining).
+            // Join *first*: the host resets isMicOn on every Join (a reconnect re-Join
+            // included), so a MicToggle sent before it is silently undone — the badge
+            // would say off while the frames keep flowing. The Join also refreshes the
+            // host's view of this session's capture format, and must carry the *guest's*
+            // room token (not this phone's stale host token) plus the protocol version.
             guestClient?.send(
                 ClientToHost.Join(
                     guestName = guestName,
                     guestId = guestId,
-                    roomToken = roomToken,
-                    sampleRate = streamer.currentSampleRate()
+                    roomToken = guestRoomToken,
+                    sampleRate = streamer.currentSampleRate(),
+                    protocolVersion = NetworkProtocol.PROTOCOL_VERSION
                 )
+            )
+            guestClient?.send(
+                ClientToHost.MicToggle(true, guestId)
             )
         } else if (streamer.isActive() || streamer.isStarting()) {
             // A start is already in flight (fast double tap). Leave the existing state
@@ -1874,6 +2059,14 @@ class MainActivity : ComponentActivity() {
         isSearching = false
         searchError = null
         activeSearchRequestId = null
+        // Invalidate any in-flight host-mode search: its completion checks this counter.
+        hostSearchSeq++
+    }
+
+    /** Clears the pending "next" request by both name and id — always as a pair. */
+    private fun clearPendingNextRequester() {
+        pendingNextRequester = null
+        pendingNextRequesterId = null
     }
 
     override fun onBackPressed() {
@@ -1898,12 +2091,23 @@ class MainActivity : ComponentActivity() {
             disconnectGuest()
         }
         discovery.stop()
-        AppContainer.shutdown()
+        // A configuration change recreates the activity without finishing it: the shared
+        // audio player and mic streamer must survive that, or rotating the phone mid-song
+        // kills the audio. Only a real teardown releases them.
+        if (isFinishing) {
+            AppContainer.shutdown()
+        }
         super.onDestroy()
     }
 
     companion object {
         private const val TAG = "OpenKaraoke"
+
+        /** One SearchSongs per socket per this interval — quota is the scarce resource. */
+        private const val SEARCH_MIN_INTERVAL_MS = 1_500L
+
+        /** How often the master-control TTL sweep runs while hosting. */
+        private const val MASTER_TTL_SWEEP_MS = 60_000L
 
         /**
          * How many songs may fail back-to-back before automatic skipping stops.

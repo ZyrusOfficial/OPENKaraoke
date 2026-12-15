@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -37,7 +38,9 @@ class AudioPlayer(private val context: Context) {
     private var playThread: Thread? = null
     private var currentVolume = 0.8f
 
-    private val tracks = HashMap<Int, AudioTrack>()
+    // Concurrent: the play thread mutates it (getOrPut on the write path) while the main
+    // thread iterates it in setVolume/stop — a plain HashMap threw ConcurrentModificationException.
+    private val tracks = ConcurrentHashMap<Int, AudioTrack>()
     private val queue = LinkedBlockingQueue<Frame>(MAX_QUEUED_FRAMES)
     private val dropped = AtomicInteger(0)
     private val renderTimeoutCount = AtomicInteger(0)
@@ -84,9 +87,6 @@ class AudioPlayer(private val context: Context) {
             start()
         }
     }
-
-    /** True when the sequence of frames reaching the speaker is sane. */
-    fun isActive(): Boolean = isPlaying
 
     /**
      * Offer one guest frame to the speaker.

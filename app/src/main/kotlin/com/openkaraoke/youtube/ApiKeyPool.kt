@@ -1,6 +1,5 @@
 package com.openkaraoke.youtube
 
-import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -61,8 +60,6 @@ class ApiKeyPool(keys: List<String> = emptyList()) {
         entries.removeAll { it.key == key.trim() }
     }
 
-    fun keys(): List<String> = synchronized(lock) { entries.map { it.key } }
-
     /**
      * Keys worth trying right now, best first: healthy before paused, then the ones that
      * have failed least recently, then oldest-used so the load is spread.
@@ -99,11 +96,6 @@ class ApiKeyPool(keys: List<String> = emptyList()) {
     fun label(key: String): String {
         if (key.length <= 8) return "••••"
         return "${key.take(4)}…${key.takeLast(4)}"
-    }
-
-    fun fingerprint(key: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(key.trim().toByteArray())
-        return digest.take(4).joinToString("") { "%02x".format(it) }
     }
 
     /** Status rows for the settings screen. */

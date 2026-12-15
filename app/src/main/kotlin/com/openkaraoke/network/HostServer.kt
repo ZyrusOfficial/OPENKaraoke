@@ -104,10 +104,6 @@ class HostServer(
         masterClientId = null
     }
 
-    /** True when [clientId] is the guest holding master control. */
-    fun isMaster(clientId: String): Boolean = masterClientId != null && masterClientId == clientId
-
-
     private class Client(val id: String, val transport: EdgeTransport)
 
     /** Binds the first free port in [PORT_SCAN_START]..[PORT_SCAN_END]. */
@@ -246,7 +242,10 @@ class HostServer(
                 }
             }
         } catch (_: java.net.SocketTimeoutException) {
-            // The heartbeat loop owns staleness; a timeout on its own is not a drop.
+            // Sixty seconds of inbound silence: the heartbeat's 16 s staleness drop
+            // should have fired long before this, so reaching the timeout means the
+            // link is well and truly gone. The finally below closes the transport
+            // either way — a timeout *is* a drop, whatever older comments claimed.
         } catch (_: IOException) {
             // Dropped: the transport's close callback does the bookkeeping.
         } finally {
@@ -257,10 +256,10 @@ class HostServer(
     /**
      * Tells a guest it was removed, then closes the socket.
      *
-     * The message goes out *first* (and [EdgeTransport.send] queues rather than blocking,
-     * so the writer coroutine flushes it before the close below cancels that writer), which
-     * is what lets the removed phone stop reconnecting instead of treating the drop as a
-     * Wi-Fi hiccup and fighting its way back in.
+     * The message goes out *first*, and the close is [EdgeTransport.closeAfterFlush]:
+     * a bounded drain so the writer actually flushes the "Removed" frame before the
+     * socket dies. Without that drain the kicked phone sees a dead connection, treats
+     * it as a Wi-Fi hiccup, and reconnects — twelve times if it has to.
      */
     fun removeClient(clientId: String, reason: String) {
         sendToClient(clientId, HostToClient.Removed(reason))
@@ -273,16 +272,24 @@ class HostServer(
         return client.transport.send(NetworkProtocol.encodeFrame(HostToClient.serializer(), message))
     }
 
-    /** Sends to every socket. */
+    /** Sends to every *joined* socket; an unjoined connection learns nothing about the room. */
     fun broadcast(message: HostToClient) {
         val frame = NetworkProtocol.encodeFrame(HostToClient.serializer(), message)
-        clients.values.forEach { it.transport.send(frame) }
+        clients.values.forEach { client ->
+            if (sessions.guestIdFor(client.id) != null) client.transport.send(frame)
+        }
     }
 
-    /** Closes one socket (used when a guest is kicked or superseded). */
+    /**
+     * Closes one socket (used when a guest is kicked or superseded).
+     *
+     * Uses [EdgeTransport.closeAfterFlush] so a frame queued moments earlier — the
+     * kick's "Removed", a JoinRejected — reaches the wire before the socket dies.
+     * Room teardown ([stop]) keeps the fast path: nothing pending there matters.
+     */
     fun disconnect(clientId: String) {
         if (masterClientId == clientId) masterClientId = null
-        clients.remove(clientId)?.transport?.close("Removed")
+        clients.remove(clientId)?.transport?.closeAfterFlush("Removed")
         sessions.unbind(clientId)
         onClientDisconnected(clientId)
     }

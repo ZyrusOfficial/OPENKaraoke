@@ -16,6 +16,9 @@ package com.openkaraoke.network
  * the stable `guestId` the guest phone keeps, so a dropped Wi-Fi moment does not create a
  * ghost singer or move someone to the back of the queue.
  *
+ * Every method locks: bindings are written from per-client read loops on IO threads
+ * (Join/Leave handling) while the main thread reads them for the member list.
+ *
  * Pure Kotlin (no Android, no sockets) so the rules are unit-testable.
  */
 class SessionRegistry {
@@ -31,19 +34,14 @@ class SessionRegistry {
         val sampleRate: Int = 0,
     )
 
+    private val lock = Any()
     private val byClient = HashMap<String, Session>()
     private val clientsByGuest = HashMap<String, String>()
 
     /** The guest bound to this socket, if it has joined. */
-    fun sessionFor(clientId: String): Session? = byClient[clientId]
+    fun sessionFor(clientId: String): Session? = synchronized(lock) { byClient[clientId] }
 
-    fun guestIdFor(clientId: String): String? = byClient[clientId]?.guestId
-
-    /** True when this socket has claimed the identity it is using in [claimedId]. */
-    fun isClaimAllowed(clientId: String, claimedId: String?): Boolean {
-        if (claimedId.isNullOrBlank()) return false
-        return byClient[clientId]?.guestId == claimedId
-    }
+    fun guestIdFor(clientId: String): String? = synchronized(lock) { byClient[clientId]?.guestId }
 
     /**
      * Binds a socket to a guest. If the same guest reconnects on a new socket, the old
@@ -58,7 +56,7 @@ class SessionRegistry {
         guestName: String,
         roomToken: String?,
         sampleRate: Int = 0,
-    ): String? {
+    ): String? = synchronized(lock) {
         require(clientId.isNotBlank()) { "clientId required" }
         require(guestId.isNotBlank()) { "guestId required" }
         val previous = clientsByGuest[guestId]?.takeIf { it != clientId }
@@ -73,33 +71,25 @@ class SessionRegistry {
             sampleRate = sampleRate,
         )
         clientsByGuest[guestId] = clientId
-        return previous
-    }
-
-    fun updateSampleRate(clientId: String, sampleRate: Int) {
-        val current = byClient[clientId] ?: return
-        byClient[clientId] = current.copy(sampleRate = sampleRate.coerceIn(8_000, 48_000))
+        previous
     }
 
     /** The socket currently bound to [guestId], if that guest is connected. */
-    fun clientIdForGuest(guestId: String): String? = clientsByGuest[guestId]
+    fun clientIdForGuest(guestId: String): String? = synchronized(lock) { clientsByGuest[guestId] }
 
     /** Removes a socket. Returns the guestId it was holding, if any. */
-    fun unbind(clientId: String): String? {
-        val session = byClient.remove(clientId) ?: return null
+    fun unbind(clientId: String): String? = synchronized(lock) {
+        val session = byClient.remove(clientId) ?: return@synchronized null
         if (clientsByGuest[session.guestId] == clientId) {
             clientsByGuest.remove(session.guestId)
         }
-        return session.guestId
+        session.guestId
     }
 
     fun clear() {
-        byClient.clear()
-        clientsByGuest.clear()
+        synchronized(lock) {
+            byClient.clear()
+            clientsByGuest.clear()
+        }
     }
-
-    fun size(): Int = byClient.size
-
-    /** Snapshot for diagnostics. */
-    fun sessions(): List<Session> = byClient.values.toList()
 }

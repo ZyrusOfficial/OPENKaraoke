@@ -119,15 +119,14 @@ class RoomManager(
             song
         }
         updateState {
-            if (currentSong == null) {
-                copy(
+            when {
+                currentSong == null -> copy(
                     currentSong = resolvedSong,
                     isPlaying = true
                 )
-            } else {
-                val nextPos = queue.size
-                copy(
-                    queue = queue + QueueItem(song = resolvedSong, position = nextPos)
+                queue.size >= MAX_QUEUE -> this // Full: callers surface the reason; the queue does not grow.
+                else -> copy(
+                    queue = queue + QueueItem(song = resolvedSong, position = queue.size)
                 )
             }
         }
@@ -160,15 +159,6 @@ class RoomManager(
 
     fun guestNameFor(guestId: String): String? = synchronized(lock) {
         _state.value.guests.firstOrNull { it.id == guestId }?.name
-    }
-
-    /** The id of the guest who queued the current song, when it is known. */
-    fun currentSongRequesterId(): String? = synchronized(lock) {
-        val name = _state.value.currentSong?.addedBy ?: return null
-        // Names are not unique, so this prefers the earliest match — the same guest the
-        // queue listed first. Callers that need exactness should compare [guestId] on the
-        // Song; this exists so the *authority* check can stop using names altogether.
-        _state.value.guests.firstOrNull { it.name == name }?.id
     }
 
     /**
@@ -317,7 +307,7 @@ class RoomManager(
      * Master control is a *guest-side* convenience only: it lets the person holding the
      * PIN press play/skip from their own phone instead of reaching for the host. The host
      * keeps its own controls unconditionally, and every authority check on the wire still
-     * goes through [com.openkaraoke.network.HostServer.isMaster] — this field exists so
+     * goes through MasterControl.isHolder bound to the socket — this field exists so
      * the UI can show who has it.
      */
     fun setMasterGuest(guestId: String?): RoomState = synchronized(lock) {
@@ -352,5 +342,15 @@ class RoomManager(
         val updated = _state.value.transform().copy(updatedAt = System.currentTimeMillis())
         _state.value = updated
         return updated
+    }
+
+    companion object {
+        /**
+         * Queue cap. A karaoke queue that grows without bound becomes a to-do list nobody
+         * can find the end of, and every entry is a video the host must eventually serve.
+         * The first song (currentSong) is never capped — an empty room must always accept
+         * one — only the waiting queue is.
+         */
+        const val MAX_QUEUE = 100
     }
 }
