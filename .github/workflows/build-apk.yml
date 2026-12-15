@@ -80,13 +80,64 @@ jobs:
             grep -E "(error:|Error:|BUILD|FAILURE|\* What went wrong)" /tmp/lint.log | head -n 80 || true
             echo '```'
             if [ -f app/build/reports/lint-results-debug.xml ]; then
-              echo '### lint errors'
+              echo '### lint issues'
               echo '```'
-              grep -o '<issue[^>]*severity="Error"[^>]*>.*</issue>' app/build/reports/lint-results-debug.xml | \
-                sed 's/<[^>]*>/ /g' | head -n 60 || true
+              # One line per issue: severity, id, location, message — the XML is the
+              # only place AGP lists them, so mirror it where humans will see it.
+              python3 - <<'PYEOF'
+          import re, html
+          xml = open('app/build/reports/lint-results-debug.xml').read()
+          def attr(tag, name):
+              m = re.search(r'(?:^|\s)' + name + r'="([^"]*)"', tag)
+              return m.group(1) if m else ''
+          for head, body in re.findall(r'<issue\b([^>]*?)(?:/>|>(.*?)</issue>)', xml, re.S):
+              loc = re.search(r'<location\b[^>]*?file="([^"]*)"[^>]*?line="(\d+)"', body or '')
+              where = f'{loc.group(1)}:{loc.group(2)}' if loc else '?'
+              msg = html.unescape(attr(head, 'message'))[:300]
+              print(f'{attr(head, "severity")}: {attr(head, "id")} at {where} — {msg}')
+          PYEOF
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report lint findings as a commit comment
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ ! -f app/build/reports/lint-results-debug.xml ]; then
+            echo "no lint report produced" > /tmp/lint-comment.md
+          else
+            {
+              echo '### android lint (minSdk 28 gate)'
+              echo '```'
+              python3 - <<'PYEOF'
+          import re, html
+          xml = open('app/build/reports/lint-results-debug.xml').read()
+          def attr(tag, name):
+              m = re.search(r'(?:^|\s)' + name + r'="([^"]*)"', tag)
+              return m.group(1) if m else ''
+          errs = warns = 0
+          lines = []
+          for head, body in re.findall(r'<issue\b([^>]*?)(?:/>|>(.*?)</issue>)', xml, re.S):
+              sev = attr(head, 'severity')
+              if sev == 'Error': errs += 1
+              if sev == 'Warning': warns += 1
+              loc = re.search(r'<location\b[^>]*?file="([^"]*)"[^>]*?line="(\d+)"', body or '')
+              where = f'{loc.group(1)}:{loc.group(2)}' if loc else '?'
+              msg = html.unescape(attr(head, 'message'))[:300]
+              lines.append(f'{sev}: {attr(head, "id")} at {where} — {msg}')
+          print(f'{errs} errors, {warns} warnings')
+          for ln in lines[:80]:
+              print(ln)
+          PYEOF
+              echo '```'
+            } > /tmp/lint-comment.md
+          fi
+          jq -Rs '{body: .}' /tmp/lint-comment.md > /tmp/lint-comment.json
+          gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
+            --input /tmp/lint-comment.json > /dev/null || true
 
       - name: Upload lint report
         if: always()
