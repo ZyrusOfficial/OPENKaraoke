@@ -107,3 +107,41 @@ Obvious codes (1234, 0000, 1111, ascending/descending runs) are *warned about bu
   connection than to protect anything in a living room.
 * **The PIN is not used to gate joining the room.** Anyone on the Wi-Fi can join and queue a
   song; that is the point. It only gates transport control.
+
+## Android 9 (API 28) and the setup matrix
+
+Android 9 is a first-class target device (`minSdk = 28`), so compatibility is verified
+mechanically, not by hope:
+
+* **CI runs `lintDebug` as a gate.** Lint's `NewApi` detector checks every call, field and
+  superclass against `minSdk 28`; anything newer that is reached without a `SDK_INT` guard
+  fails the build instead of failing on a user's phone. The report is uploaded as the
+  `lint-report` artifact.
+* **All version gates were audited by hand** and every branch is API-28 safe:
+  `TIRAMISU` (notification permission), `M` (`getDevices`), `Q` (foreground-service type,
+  Wi-Fi lock mode), `S` (dynamic colour), `LOLLIPOP` (mixed-content) — all ≤ 28 are the
+  "old" branch, all > 28 are guarded. Foreground start/stop goes through `ServiceCompat`.
+* **The one Android 9-specific gap found and fixed:** discovery never held a
+  `WifiManager.MulticastLock`. Many Android 9 OEM builds filter broadcast packets in the
+  chipset's power-save path unless the lock is held — the beacon socket binds fine, the
+  app looks healthy, and the room list stays silently empty. `CHANGE_WIFI_MULTICAST_STATE`
+  is now declared and the lock is held while announcing *or* listening (released only when
+  both stop). Manual address entry remains the fallback if the lock cannot be taken.
+* **Cleartext is not implicated:** everything the app fetches is `https`; the QR payload's
+  `http://` is parsed as data, never requested, so API 28's cleartext block never fires.
+
+### Situation-by-situation
+
+| Situation | Mechanism | Behaviour |
+| --- | --- | --- |
+| Two phones, same Wi-Fi, camera works | QR (contains real bound port + room token) | One scan joins. |
+| Two phones, same Wi-Fi, no camera | UDP beacon → room list, or typed address | Auto-discovered, or `192.168.x.x[:port]` (default 8080, host screen shows the real port). |
+| Host phone runs a hotspot | `getHostIpAddress` prefers `ap`/`swlan0` site-local | Beacon and QR carry the hotspot subnet address. |
+| Another app holds 8080 | `bindServerSocket` walks 8080–8090 | QR, beacon and room state all show the port that actually bound; failure is shown, not hidden. |
+| Guest typed a stale/wrong IP | 5 s connect timeout, 12 attempts, exponential backoff + jitter | `LinkDiagnostics` names the likely cause (wrong network, AP isolation, port, room closed) instead of "failed". |
+| Guest Wi-Fi off / joining over mobile data | Same diagnostics + clear warning | Explicit "Guests need to be on the same Wi-Fi" copy. |
+| Router with AP isolation (common on guest networks) | Subnet matches but connect times out → AP-isolation advice | Named, with the hotspot alternative. |
+| IPv6-only network | IPv4-only QR/beacon, address parser accepts IPv6 typed by hand | Typed `fe80::…` / `::1` still work; QR falls back to manual entry. |
+| Host changes Wi-Fi mid-session | Reconnect loop re-resolves; lobby re-reads `getHostIpAddress` on entry | New session advertises the new address; stale QRs fail into diagnostics. |
+| Screen dims during a session | Foreground service + partial wake lock (4 h cap) + Wi-Fi lock | Audio and mic reception keep running on every API level ≥ 26. |
+| Android 9 broadcast power-save | Multicast lock held while announcing/listening | Beacon reception no longer silently dead on OEM builds that filter it. |

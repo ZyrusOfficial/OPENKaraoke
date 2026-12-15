@@ -62,6 +62,43 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Android Lint (minSdk 28 compatibility gate)
+        run: |
+          set -o pipefail
+          chmod +x ./gradlew
+          # Lint's NewApi detector checks every call against minSdk 28, which is the
+          # mechanical answer to "does this work on Android 9": any API newer than 28
+          # reached without a guard fails here instead of on a user's phone.
+          ./gradlew :app:lintDebug --no-daemon 2>&1 | tee /tmp/lint.log
+
+      - name: Publish lint findings to job summary
+        if: always()
+        run: |
+          {
+            echo '## android lint (minSdk 28 gate)'
+            echo '```'
+            grep -E "(error:|Error:|BUILD|FAILURE|\* What went wrong)" /tmp/lint.log | head -n 80 || true
+            echo '```'
+            if [ -f app/build/reports/lint-results-debug.xml ]; then
+              echo '### lint errors'
+              echo '```'
+              grep -o '<issue[^>]*severity="Error"[^>]*>.*</issue>' app/build/reports/lint-results-debug.xml | \
+                sed 's/<[^>]*>/ /g' | head -n 60 || true
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-report
+          path: |
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Build debug APK
         run: |
           set -o pipefail
