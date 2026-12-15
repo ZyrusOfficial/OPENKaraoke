@@ -4,13 +4,17 @@ import android.content.Context
 import android.net.wifi.WifiManager
 import com.openkaraoke.model.ClientToHost
 import com.openkaraoke.model.HostToClient
-import kotlinx.coroutines.*
-import java.io.DataInputStream
-import java.io.DataOutputStream
-import java.io.EOFException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
@@ -18,185 +22,353 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.CoroutineContext
 
 /**
- * TCP server running on the host phone. Guests connect to this server
- * to join the karaoke room, add songs, stream mic audio, and control playback.
+ * LAN host for the karaoke room: guests connect over TCP to join, queue songs and stream
+ * their microphone.
  *
- * The host IP address is embedded in the QR code that guests scan.
+ * Identity
+ * --------
+ * Every message arrives on a socket, and the socket decides who is speaking
+ * ([SessionRegistry]). A guest that has not joined, or that claims someone else's id, is
+ * ignored. Control actions that belong to the host (skip/pause/volume) are refused from
+ * guests outright — the worst possible party trick is a stranger skipping your song.
+ *
+ * Routing
+ * -------
+ * If the host has a [roomToken], a guest may only join with that token or no token at
+ * all. A guest carrying a *different* token is told to go away
+ * ([HostToClient.JoinRejected]) instead of silently landing in the wrong party's queue —
+ * which is exactly what happens when two phones on the same Wi-Fi both run a room on 8080.
+ *
+ * Audio
+ * -----
+ * Microphone frames arrive as raw negative-length frames ([NetworkProtocol]) and go
+ * straight to [onMicAudio] with the *verified* sample rate. JSON is never involved.
  */
 class HostServer(
     private val context: Context,
-    private val port: Int = 8080,
-    private val onClientMessage: (String, ClientToHost) -> Unit = { _, _ -> },
-    private val onMicAudio: (String, ByteArray) -> Unit = { _, _ -> },
-    private val onClientConnected: (String) -> Unit = {},
-    private val onClientDisconnected: (String) -> Unit = {}
+    /** Preferred port; when busy the server walks the range up to [PORT_SCAN_END]. */
+    private val port: Int = DEFAULT_PORT,
+    /** The room token printed in the QR; empty disables routing checks. */
+    var roomToken: String = "",
+    private val onClientMessage: (clientId: String, message: ClientToHost) -> Unit = { _, _ -> },
+    private val onMicAudio: (clientId: String, pcm: ByteArray, sampleRate: Int) -> Unit = { _, _, _ -> },
+    private val onClientConnected: (clientId: String) -> Unit = {},
+    private val onClientDisconnected: (clientId: String) -> Unit = {},
 ) : CoroutineScope {
 
-    private var serverJob = SupervisorJob()
+    private var job = SupervisorJob()
     override val coroutineContext: CoroutineContext
-        get() = serverJob + Dispatchers.Default
+        get() = job + Dispatchers.IO
 
     private var serverSocket: ServerSocket? = null
-    private val clients = ConcurrentHashMap<String, ClientHandler>()
+    private val clients = ConcurrentHashMap<String, Client>()
+    val sessions = SessionRegistry()
 
     @Volatile
     var isRunning: Boolean = false
         private set
 
+    private var acceptJob: kotlinx.coroutines.Job? = null
+    private var heartbeatJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * The port actually bound. A second OpenKaraoke on the same Wi-Fi (two phones both
+     * hosting, or the host restarted before the old socket timed out) used to fail the
+     * bind and leave the app *looking* like it was hosting while nothing was listening —
+     * the QR advertised 8080 and every guest timed out. Now the bind walks the range and
+     * the QR, the discovery beacon and the room state all use this value.
+     */
+    @Volatile
+    var boundPort: Int = port
+        private set
+
+    /** Last bind failure, surfaced in the host console instead of a silent no-op. */
+    @Volatile
+    var lastBindError: String? = null
+        private set
+
+    /**
+     * The socket currently allowed to use host transport controls, or null. Set by the
+     * Activity when a guest proves the PIN; cleared on disconnect, room reset and when the
+     * host revokes it.
+     */
+    @Volatile
+    var masterClientId: String? = null
+        private set
+
+    fun setMaster(clientId: String?) {
+        masterClientId = clientId
+    }
+
+    fun clearMaster() {
+        masterClientId = null
+    }
+
+    private class Client(val id: String, val transport: EdgeTransport)
+
+    /** Binds the first free port in [PORT_SCAN_START]..[PORT_SCAN_END]. */
+    private fun bindServerSocket(): ServerSocket? {
+        lastBindError = null
+        val candidates = listOf(port) + (PORT_SCAN_START..PORT_SCAN_END).filter { it != port }
+        var firstError: String? = null
+        for (candidatePort in candidates) {
+            try {
+                val ss = ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(InetAddress.getByName("0.0.0.0"), candidatePort), BACKLOG)
+                }
+                boundPort = candidatePort
+                return ss
+            } catch (e: IOException) {
+                if (firstError == null) firstError = e.message ?: "Port $candidatePort is busy"
+            }
+        }
+        lastBindError = firstError ?: "No free port in $PORT_SCAN_START–$PORT_SCAN_END"
+        return null
+    }
+
     fun start() {
         if (isRunning) return
-        if (!serverJob.isActive) {
-            serverJob = SupervisorJob()
+        if (!job.isActive) job = SupervisorJob()
+        // Bind *here*, synchronously, before returning: the Activity reads [boundPort]
+        // and [lastBindError] on the very next line to build the QR code and the room
+        // state. Binding inside the coroutine would race that read and advertise the
+        // default port even when the bind was moved to another one.
+        val ss = bindServerSocket()
+        if (ss == null) {
+            // Loud, not silent: the Activity reads lastBindError and shows it.
+            isRunning = false
+            return
         }
+        serverSocket = ss
         isRunning = true
-        launch(Dispatchers.IO) {
+        acceptJob = launch {
             try {
-                val ss = ServerSocket(port, 50, InetAddress.getByName("0.0.0.0"))
-                serverSocket = ss
-                while (isRunning && !ss.isClosed) {
-                    val socket = ss.accept() ?: break
-                    socket.tcpNoDelay = true
-                    val handler = ClientHandler(socket)
-                    clients[handler.clientId] = handler
-                    onClientConnected(handler.clientId)
-                    launch(Dispatchers.IO) { handler.run() }
+                while (isActive && isRunning && !ss.isClosed) {
+                    val socket = try {
+                        ss.accept()
+                    } catch (_: IOException) {
+                        break
+                    }
+                    configure(socket)
+                    attach(socket)
                 }
             } catch (_: IOException) {
-                // Socket closed or failed to bind
-            } finally {
                 isRunning = false
             }
+        }
+        // Keeps NAT/Wi-Fi mappings alive and detects half-open sockets, so the guest list
+        // does not accumulate ghosts after a phone walks out of range.
+        heartbeatJob = launch {
+            while (isActive && isRunning) {
+                delay(HEARTBEAT_MS)
+                val now = System.currentTimeMillis()
+                clients.values.forEach { client ->
+                    client.transport.keepAlive()
+                    // A guest that has not been heard from in three heartbeat windows is
+                    // gone — a phone whose Wi-Fi died without a FIN leaves the socket
+                    // half-open, and the old code kept its singer in the room forever.
+                    val last = client.transport.lastInboundMs
+                    if (last > 0 && now - last > STALE_AFTER_MS) {
+                        client.transport.close("No response from guest")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun configure(socket: Socket) {
+        runCatching {
+            socket.tcpNoDelay = true
+            // Detect a phone that vanished without a FIN.
+            socket.keepAlive = true
+            // Both ends send a heartbeat every 5 s, so 20 s of silence means the link is
+            // dead even if the OS has not noticed yet. Without this a read blocks
+            // forever and the guest's slot is never freed.
+            socket.soTimeout = READ_TIMEOUT_MS
+        }
+    }
+
+    private fun attach(socket: Socket) {
+        val clientId = "${socket.inetAddress?.hostAddress ?: "unknown"}:${socket.port}"
+        lateinit var client: Client
+        val transport = EdgeTransport(
+            socket = socket,
+            scope = this,
+            onClosed = { _ ->
+                onSocketGone(clientId)
+            }
+        )
+        // EdgeTransport may close immediately inside its writer; register defensively.
+        client = Client(clientId, transport)
+        val previous = clients.put(clientId, client)
+        previous?.transport?.close()
+        onClientConnected(clientId)
+        launch { readLoop(clientId, transport) }
+    }
+
+    private suspend fun readLoop(clientId: String, transport: EdgeTransport) {
+        val input = transport.input()
+        try {
+            while (isActive && transport.isOpen) {
+                val packet = NetworkProtocol.readPacket(input) ?: break
+                transport.markInbound()
+                when (packet) {
+                    is NetworkProtocol.IncomingPacket.KeepAlive -> Unit
+                    is NetworkProtocol.IncomingPacket.Audio -> {
+                        val session = sessions.sessionFor(clientId) ?: continue
+                        if (session.sampleRate <= 0) continue
+                        onMicAudio(clientId, packet.pcm, session.sampleRate)
+                    }
+                    is NetworkProtocol.IncomingPacket.Control -> {
+                        val message = runCatching {
+                            NetworkProtocol.decodeClientPayload(packet.payload)
+                        }.getOrNull() ?: continue
+                        // Latency probes are answered here, not in the Activity: they
+                        // are transport housekeeping and must not queue behind UI work.
+                        if (message is ClientToHost.Ping) {
+                            sendToClient(
+                                clientId,
+                                HostToClient.Pong(
+                                    seq = message.seq,
+                                    sentAtMs = message.sentAtMs,
+                                    hostReceivedAtMs = System.currentTimeMillis()
+                                )
+                            )
+                            continue
+                        }
+                        onClientMessage(clientId, message)
+                    }
+                }
+            }
+        } catch (_: java.net.SocketTimeoutException) {
+            // Sixty seconds of inbound silence: the heartbeat's 16 s staleness drop
+            // should have fired long before this, so reaching the timeout means the
+            // link is well and truly gone. The finally below closes the transport
+            // either way — a timeout *is* a drop, whatever older comments claimed.
+        } catch (_: IOException) {
+            // Dropped: the transport's close callback does the bookkeeping.
+        } finally {
+            transport.close("Guest disconnected")
+        }
+    }
+
+    /**
+     * Tells a guest it was removed, then closes the socket.
+     *
+     * The message goes out *first*, and the close is [EdgeTransport.closeAfterFlush]:
+     * a bounded drain so the writer actually flushes the "Removed" frame before the
+     * socket dies. Without that drain the kicked phone sees a dead connection, treats
+     * it as a Wi-Fi hiccup, and reconnects — twelve times if it has to.
+     */
+    fun removeClient(clientId: String, reason: String) {
+        sendToClient(clientId, HostToClient.Removed(reason))
+        disconnect(clientId)
+    }
+
+    /** Sends to one socket. Returns false when unknown or closed. */
+    fun sendToClient(clientId: String, message: HostToClient): Boolean {
+        val client = clients[clientId] ?: return false
+        return client.transport.send(NetworkProtocol.encodeFrame(HostToClient.serializer(), message))
+    }
+
+    /** Sends to every *joined* socket; an unjoined connection learns nothing about the room. */
+    fun broadcast(message: HostToClient) {
+        val frame = NetworkProtocol.encodeFrame(HostToClient.serializer(), message)
+        clients.values.forEach { client ->
+            if (sessions.guestIdFor(client.id) != null) client.transport.send(frame)
+        }
+    }
+
+    /**
+     * Closes one socket (used when a guest is kicked or superseded).
+     *
+     * Uses [EdgeTransport.closeAfterFlush] so a frame queued moments earlier — the
+     * kick's "Removed", a JoinRejected — reaches the wire before the socket dies.
+     * Room teardown ([stop]) keeps the fast path: nothing pending there matters.
+     */
+    fun disconnect(clientId: String) {
+        if (masterClientId == clientId) masterClientId = null
+        clients.remove(clientId)?.transport?.closeAfterFlush("Removed")
+        sessions.unbind(clientId)
+        onClientDisconnected(clientId)
+    }
+
+    /** Called by the transport callback path when a socket dies on its own. */
+    private fun onSocketGone(clientId: String) {
+        if (clients.remove(clientId) != null) {
+            if (masterClientId == clientId) masterClientId = null
+            sessions.unbind(clientId)
+            onClientDisconnected(clientId)
         }
     }
 
     fun stop() {
         isRunning = false
-        clients.values.forEach { it.close() }
+        masterClientId = null
+        heartbeatJob?.cancel()
+        acceptJob?.cancel()
+        clients.values.forEach { it.transport.close("Host ended the room") }
         clients.clear()
-        try { serverSocket?.close() } catch (_: IOException) {}
+        sessions.clear()
+        runCatching { serverSocket?.close() }
         serverSocket = null
-        serverJob.cancel()
-    }
-
-    fun broadcast(message: HostToClient) {
-        val frame = NetworkProtocol.encodeFrame(HostToClient.serializer(), message)
-        launch(Dispatchers.IO) {
-            val disconnected = mutableListOf<String>()
-            clients.forEach { (id, handler) ->
-                if (!handler.send(frame)) {
-                    disconnected.add(id)
-                }
-            }
-            disconnected.forEach { clients.remove(it) }
-        }
-    }
-
-    fun sendToClient(clientId: String, message: HostToClient): Boolean {
-        val handler = clients[clientId] ?: return false
-        val frame = NetworkProtocol.encodeFrame(HostToClient.serializer(), message)
-        launch(Dispatchers.IO) {
-            if (!handler.send(frame)) {
-                clients.remove(clientId)
-            }
-        }
-        return true
-    }
-
-    inner class ClientHandler(private val socket: Socket) {
-        val clientId: String = "${socket.inetAddress?.hostAddress ?: "unknown"}:${socket.port}"
-        private val input = DataInputStream(socket.inputStream)
-        private val output = DataOutputStream(socket.outputStream)
-        private val writeLock = Any()
-
-        @Volatile
-        private var isOpen = true
-
-        suspend fun run() {
-            try {
-                while (isOpen && socket.isConnected && !socket.isClosed) {
-                    try {
-                        val packet = NetworkProtocol.readPacket(input) ?: continue
-                        when (packet) {
-                            is NetworkProtocol.IncomingPacket.Control -> {
-                                val message = runCatching {
-                                    NetworkProtocol.decodeClientPayload(packet.payload)
-                                }.getOrNull() ?: continue
-                                onClientMessage(clientId, message)
-                            }
-                            is NetworkProtocol.IncomingPacket.Audio -> {
-                                onMicAudio(clientId, packet.pcm)
-                            }
-                        }
-                    } catch (_: EOFException) {
-                        break
-                    } catch (_: IOException) {
-                        break
-                    }
-                }
-            } finally {
-                close()
-                clients.remove(clientId)
-                onClientDisconnected(clientId)
-            }
-        }
-
-        fun send(frame: ByteArray): Boolean {
-            if (!isOpen) return false
-            return synchronized(writeLock) {
-                try {
-                    NetworkProtocol.writeFrame(output, frame)
-                    true
-                } catch (_: IOException) {
-                    close()
-                    false
-                }
-            }
-        }
-
-        fun close() {
-            isOpen = false
-            try { input.close() } catch (_: IOException) {}
-            try { output.close() } catch (_: IOException) {}
-            try { socket.close() } catch (_: IOException) {}
-        }
+        job.cancel()
     }
 
     companion object {
-        fun getHostIpAddress(context: Context): String? {
-            // Prefer NetworkInterface lookup (works on Wi-Fi, hotspot, Ethernet across Android 9-16 without location permission)
+        const val DEFAULT_PORT = 8080
+
+        /** Ports tried in order when [DEFAULT_PORT] is taken. */
+        const val PORT_SCAN_START = 8080
+        const val PORT_SCAN_END = 8090
+
+        private const val BACKLOG = 16
+        private const val HEARTBEAT_MS = 5_000L
+
+        /** Three missed heartbeats. */
+        private const val STALE_AFTER_MS = 16_000L
+
+        /** A socket that says nothing at all for this long is closed by the read loop. */
+        private const val READ_TIMEOUT_MS = 60_000
+
+        /**
+         * The LAN address guests should use.
+         *
+         * Wi-Fi first, then hotspot, then Ethernet: a phone that is hosting a hotspot has
+         * both `wlan0` (client, possibly unconfigured) and `ap0` (the one guests are on).
+         * Only site-local IPv4 is considered, because that is what a QR-scanned guest can
+         * reach.
+         */
+        fun getHostIpAddress(context: Context? = null): String? {
             try {
-                val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
                 val candidates = mutableListOf<Pair<Int, String>>()
-                for (iface in interfaces) {
+                for (iface in NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()) {
                     if (!iface.isUp || iface.isLoopback) continue
-                    val name = iface.name.lowercase()
                     val priority = when {
-                        name.startsWith("wlan") -> 0
-                        name.startsWith("ap") || name.startsWith("swlan") -> 1
-                        name.startsWith("eth") -> 2
+                        iface.name.startsWith("wlan") -> 0
+                        iface.name.startsWith("ap") || iface.name.startsWith("swlan") -> 1
+                        iface.name.startsWith("eth") -> 2
                         else -> 3
                     }
-                    for (addr in iface.inetAddresses.toList()) {
-                        if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
-                            candidates.add(priority to (addr.hostAddress ?: continue))
+                    for (address in iface.inetAddresses.toList()) {
+                        if (address is Inet4Address && !address.isLoopbackAddress && address.isSiteLocalAddress) {
+                            candidates += priority to (address.hostAddress ?: continue)
                         }
                     }
                 }
-                candidates.minByOrNull { it.first }?.second?.let { return it }
+                candidates.minByOrNull { it.first }?.let { return it.second }
             } catch (_: Exception) {
-                // Fall back to WifiManager below
+                // Fall through to Wi-Fi manager.
             }
-
+            if (context == null) return null
             return try {
                 @Suppress("DEPRECATION")
-                val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
                 @Suppress("DEPRECATION")
-                val ipInt = wifiManager.connectionInfo?.ipAddress ?: 0
-                if (ipInt != 0) {
-                    "${ipInt and 0xFF}.${(ipInt shr 8) and 0xFF}.${(ipInt shr 16) and 0xFF}.${(ipInt shr 24) and 0xFF}"
-                } else {
-                    null
-                }
+                val raw = wifi?.connectionInfo?.ipAddress ?: 0
+                if (raw == 0) null else
+                    "${raw and 0xFF}.${(raw shr 8) and 0xFF}.${(raw shr 16) and 0xFF}.${(raw shr 24) and 0xFF}"
             } catch (_: Exception) {
                 null
             }

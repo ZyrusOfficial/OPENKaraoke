@@ -1,84 +1,129 @@
 package com.openkaraoke.youtube
 
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.junit.Assert.*
 
+/**
+ * Ranking rules, pinned. The previous ranker only looked for the word "karaoke" and had
+ * no notion of the query, so a documentary could outrank a backing track and equal scores
+ * depended on the API's ordering.
+ */
 class SearchRankerTest {
 
+    private fun video(id: String, title: String, channel: String = "Some Channel", channelId: String = "ch-$id") =
+        YouTubeVideo(id, title, channel, channelId)
+
     @Test
-    fun `karaoke title ranks higher`() {
-        val videos = listOf(
-            YouTubeVideo("v1", "Pop Song", "Channel A", "chA"),
-            YouTubeVideo("v2", "Pop Song Karaoke", "Channel B", "chB"),
-            YouTubeVideo("v3", "Another Song", "Channel C", "chC")
+    fun `karaoke title beats the original track`() {
+        val ranked = SearchRanker.rank(
+            listOf(
+                video("v1", "Bohemian Rhapsody (Official Video)"),
+                video("v2", "Bohemian Rhapsody Karaoke Version")
+            ),
+            query = "bohemian rhapsody"
         )
-
-        val ranked = SearchRanker.rank(videos)
-
-        assertEquals("v2", ranked[0].videoId) // karaoke first
-        assertTrue(ranked.indexOfFirst { it.videoId == "v1" } > 0)
+        assertEquals("v2", ranked.first().videoId)
     }
 
     @Test
-    fun `hash karaoke title ranks higher`() {
-        val videos = listOf(
-            YouTubeVideo("v1", "Song Title", "Channel A", "chA"),
-            YouTubeVideo("v2", "#karaoke Song", "Channel B", "chB")
+    fun `instrumental and backing track count as karaoke`() {
+        val ranked = SearchRanker.rank(
+            listOf(
+                video("v1", "Bohemian Rhapsody"),
+                video("v2", "Bohemian Rhapsody Instrumental"),
+                video("v3", "Bohemian Rhapsody Backing Track")
+            ),
+            query = "bohemian rhapsody"
         )
-
-        val ranked = SearchRanker.rank(videos)
-
-        assertEquals("v2", ranked[0].videoId)
+        assertEquals("v1", ranked.last().videoId)
     }
 
     @Test
-    fun `preferred channel boosts ranking`() {
-        val videos = listOf(
-            YouTubeVideo("v1", "Song", "NonPreferred", "chNonPref"),
-            YouTubeVideo("v2", "Song", "Preferred", "chPref"),
-            YouTubeVideo("v3", "Song Karaoke", "NonPreferred", "chNonPref")
+    fun `query relevance matters`() {
+        val ranked = SearchRanker.rank(
+            listOf(
+                video("v1", "A Documentary About Queen"),
+                video("v2", "Queen Bohemian Rhapsody Karaoke")
+            ),
+            query = "queen bohemian rhapsody"
         )
-
-        val ranked = SearchRanker.rank(videos, preferredChannels = setOf("chPref"))
-
-        assertEquals("v2", ranked[0].videoId) // preferred channel first
-        // v3 (karaoke) should come before v1 (non-preferred, no karaoke)
-        assertTrue(ranked.indexOfFirst { it.videoId == "v3" } < ranked.indexOfFirst { it.videoId == "v1" })
+        assertEquals("v2", ranked.first().videoId)
     }
 
     @Test
-    fun `empty list returns empty`() {
-        assertTrue(SearchRanker.rank(emptyList()).isEmpty())
-    }
-
-    @Test
-    fun `single video returns single`() {
-        val videos = listOf(YouTubeVideo("v1", "Song", "Channel", "ch"))
-        assertEquals(listOf("v1"), SearchRanker.rank(videos).map { it.videoId })
-    }
-
-    @Test
-    fun `stable sort preserves original order within tier`() {
-        val videos = listOf(
-            YouTubeVideo("v1", "Song A", "Channel", "ch"),
-            YouTubeVideo("v2", "Song B", "Channel", "ch"),
-            YouTubeVideo("v3", "Song C", "Channel", "ch")
+    fun `noise is demoted`() {
+        val ranked = SearchRanker.rank(
+            listOf(
+                video("v1", "Bohemian Rhapsody 8D Audio"),
+                video("v2", "Bohemian Rhapsody Karaoke")
+            ),
+            query = "bohemian rhapsody"
         )
-        // All same tier (no karaoke, no preferred channel) - original order preserved
-        val ranked = SearchRanker.rank(videos)
+        assertEquals("v2", ranked.first().videoId)
+        assertTrue(SearchRanker.score(video("v1", "Bohemian Rhapsody 8D Audio"), listOf("bohemian")) <
+            SearchRanker.score(video("v2", "Bohemian Rhapsody Karaoke"), listOf("bohemian")))
+    }
+
+    @Test
+    fun `reactions and tutorials sink`() {
+        val reaction = video("v1", "Bohemian Rhapsody REACTION")
+        val plain = video("v2", "Bohemian Rhapsody")
+        assertTrue(
+            SearchRanker.score(reaction, listOf("bohemian")) <
+                SearchRanker.score(plain, listOf("bohemian"))
+        )
+    }
+
+    @Test
+    fun `a karaoke channel gets a nudge`() {
+        val ranked = SearchRanker.rank(
+            listOf(
+                video("v1", "Yesterday", "Random Uploads"),
+                video("v2", "Yesterday", "Sing King Karaoke")
+            ),
+            query = "yesterday"
+        )
+        assertEquals("v2", ranked.first().videoId)
+    }
+
+    @Test
+    fun `preferred channel is trusted`() {
+        val ranked = SearchRanker.rank(
+            listOf(
+                video("v1", "Yesterday Karaoke", "Other", "ch-other"),
+                video("v2", "Yesterday", "Mine", "ch-mine")
+            ),
+            preferredChannels = setOf("ch-mine"),
+            query = "yesterday"
+        )
+        assertEquals("v2", ranked.first().videoId)
+    }
+
+    @Test
+    fun `equal scores keep the api order`() {
+        val ranked = SearchRanker.rank(
+            listOf(
+                video("v1", "Song One"),
+                video("v2", "Song Two"),
+                video("v3", "Song Three")
+            ),
+            query = "song"
+        )
         assertEquals(listOf("v1", "v2", "v3"), ranked.map { it.videoId })
     }
 
     @Test
-    fun `karaoke beats non-karaoke regardless of channel preference`() {
-        // karaoke + non-preferred beats non-karaoke + preferred
-        // Actually per our ranking: preferred channel is tier 0, karaoke is tier 1
-        // So preferred channel non-karaoke ranks before non-preferred karaoke
-        val videos = listOf(
-            YouTubeVideo("v1", "Song Karaoke", "NonPref", "chNonPref"),
-            YouTubeVideo("v2", "Song", "Pref", "chPref")
-        )
-        val ranked = SearchRanker.rank(videos, preferredChannels = setOf("chPref"))
-        assertEquals("v2", ranked[0].videoId) // preferred channel wins tier 0
+    fun `empty input is handled`() {
+        assertTrue(SearchRanker.rank(emptyList(), query = "anything").isEmpty())
+    }
+
+    @Test
+    fun `ranking is deterministic across runs`() {
+        val videos = (1..12).map { video("v$it", "Karaoke Song $it") }
+        val first = SearchRanker.rank(videos, query = "karaoke song").map { it.videoId }
+        repeat(5) {
+            assertEquals(first, SearchRanker.rank(videos, query = "karaoke song").map { it.videoId })
+        }
     }
 }

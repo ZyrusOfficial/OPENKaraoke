@@ -32,6 +32,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
+/** Decode target for thumbnails: rows show ~72×54 dp; 512 px covers the densest screens. */
+private const val THUMB_TARGET_PX = 512
+
 private object ThumbnailCache {
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
@@ -70,7 +73,19 @@ fun SongThumbnail(
                 ThumbnailCache.client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
                     val bytes = resp.body?.bytes() ?: return@use null
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also {
+                    // Decode at display size, not native size: a 1920×1080 thumbnail
+                    // shown at 72×54 dp used to be decoded full-size on the IO thread
+                    // — a megabyte-scale bitmap per row, 64 of them in the cache.
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    var sample = 1
+                    while (bounds.outWidth / sample / 2 >= THUMB_TARGET_PX &&
+                        bounds.outHeight / sample / 2 >= THUMB_TARGET_PX
+                    ) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.also {
                         ThumbnailCache.put(url, it)
                     }
                 }

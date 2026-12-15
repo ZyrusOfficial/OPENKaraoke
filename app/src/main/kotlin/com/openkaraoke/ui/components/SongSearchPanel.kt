@@ -1,33 +1,62 @@
 package com.openkaraoke.ui.components
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.openkaraoke.model.Song
+import com.openkaraoke.room.RoomManager
+import com.openkaraoke.ui.theme.Space
 import com.openkaraoke.ui.theme.StagePalette
 import com.openkaraoke.youtube.YouTubeApi
 
 /**
- * Reusable song search and quick-add panel used by both Guest and Host.
- * Supports YouTube Data API v3 search, direct YouTube URL/ID paste, and sample karaoke picks.
+ * Search + results, shared by the host console and the guest phone.
+ *
+ * Behaviour kept from the old version (it was right): direct YouTube links resolve
+ * without a key, and a key-less install still shows sample tracks so a party can start.
+ *
+ * Redesigned:
+ *  - the loading state is a skeleton in the shape of the results, not a spinner that
+ *    blanks the screen;
+ *  - "no matches" is its own state with advice, not an empty list that looks broken;
+ *  - rows are flat list rows with a hairline, not bordered cards inside a column;
+ *  - the add button reports state with a check *and* the word "Added".
  */
 @Composable
 fun SongSearchPanel(
@@ -39,7 +68,12 @@ fun SongSearchPanel(
     hasYouTubeApiKey: Boolean,
     onSearch: (String) -> Unit,
     onAddSong: (Song) -> Unit,
-    modifier: Modifier = Modifier
+    /** Where the search runs ("with the host's keys", "with this phone's keys"), or blank. */
+    helperNote: String = "",
+    /** Songs currently queued; negative hides the hint. A full queue is a state the
+     * user must be able to see *before* tapping Add, not infer from silence. */
+    queueCount: Int = -1,
+    modifier: Modifier = Modifier,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val recentlyAddedIds = remember { mutableStateListOf<String>() }
@@ -50,11 +84,8 @@ fun SongSearchPanel(
             onValueChange = onQueryChange,
             placeholder = {
                 Text(
-                    text = if (hasYouTubeApiKey) {
-                        "Search song or paste YouTube URL…"
-                    } else {
-                        "Paste YouTube URL / Video ID…"
-                    }
+                    if (hasYouTubeApiKey) "Song title, artist, or a YouTube link"
+                    else "Paste a YouTube link or video ID"
                 )
             },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
@@ -62,24 +93,13 @@ fun SongSearchPanel(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (query.isNotEmpty()) {
                         IconButton(onClick = { onQueryChange("") }) {
-                            Icon(Icons.Default.Clear, contentDescription = "Clear")
+                            Icon(Icons.Default.Clear, contentDescription = "Clear the search")
                         }
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            keyboard?.hide()
-                            onSearch(query)
-                        },
-                        enabled = query.isNotBlank() && !isSearching,
-                        modifier = Modifier.padding(end = 6.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text("Search")
                     }
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(8.dp),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(
                 onSearch = {
@@ -90,149 +110,185 @@ fun SongSearchPanel(
             modifier = Modifier.fillMaxWidth()
         )
 
+        Spacer(Modifier.height(Space.sm))
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PrimaryAction(
+                label = if (isSearching) "Searching…" else "Search",
+                onClick = {
+                    keyboard?.hide()
+                    onSearch(query)
+                },
+                enabled = query.isNotBlank(),
+                loading = isSearching,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        if (helperNote.isNotBlank()) {
+            Spacer(Modifier.height(Space.xs))
+            Text(
+                text = helperNote,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        if (queueCount >= 0) {
+            Spacer(Modifier.height(Space.xs))
+            val full = queueCount >= RoomManager.MAX_QUEUE
+            Text(
+                text = if (full) {
+                    "Queue full — all ${RoomManager.MAX_QUEUE} slots used. Remove a song before adding more."
+                } else {
+                    "$queueCount of ${RoomManager.MAX_QUEUE} songs queued"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (full) StagePalette.Amber else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
         if (!hasYouTubeApiKey) {
-            Spacer(modifier = Modifier.height(10.dp))
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                border = BorderStroke(1.dp, StagePalette.Gold.copy(alpha = 0.4f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = "No YouTube API key set — paste any YouTube link or video ID above, or pick from sample tracks below.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = StagePalette.Gold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                )
-            }
+            Spacer(Modifier.height(Space.sm))
+            Text(
+                text = "No YouTube key set, so search is off. Pasting a link still works, and " +
+                    "the sample tracks below play. Add a key in Settings.",
+                style = MaterialTheme.typography.bodySmall,
+                color = StagePalette.Amber
+            )
         }
 
         if (!errorMessage.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(10.dp))
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = errorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                )
-            }
+            Spacer(Modifier.height(Space.sm))
+            ErrorState(
+                title = "Search failed",
+                body = errorMessage,
+                retryLabel = "Search again",
+                onRetry = if (query.isNotBlank()) ({ onSearch(query) }) else null
+            )
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(Modifier.height(Space.md))
 
-        if (isSearching) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 32.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+        when {
+            isSearching -> ListSkeleton(rows = 4, modifier = Modifier.padding(horizontal = Space.xs))
+
+            results.isEmpty() && errorMessage.isNullOrBlank() && query.isBlank() -> {
+                SectionLabel("Popular karaoke picks")
+                Spacer(Modifier.height(Space.sm))
+                SongList(
+                    songs = YouTubeApi.sampleKaraokeSongs,
+                    addedIds = recentlyAddedIds,
+                    onAdd = { song ->
+                        if (!recentlyAddedIds.contains(song.videoId)) recentlyAddedIds.add(song.videoId)
+                        onAddSong(song)
+                    }
+                )
             }
-        } else {
-            val displaySongs = if (results.isNotEmpty()) results else YouTubeApi.sampleKaraokeSongs
-            val headerTitle = if (results.isNotEmpty()) {
-                "Search Results (${results.size})"
-            } else {
-                "Popular Karaoke Picks"
-            }
 
-            Text(
-                text = headerTitle,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
-
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 16.dp)
-            ) {
-                items(displaySongs, key = { it.videoId }) { song ->
-                    val isAdded = recentlyAddedIds.contains(song.videoId)
-                    SongResultCard(
-                        song = song,
-                        isAdded = isAdded,
-                        onAdd = {
-                            if (!isAdded) recentlyAddedIds.add(song.videoId)
-                            onAddSong(song)
-                        }
+            results.isEmpty() && errorMessage.isNullOrBlank() -> EmptyState(
+                title = "Nothing matched \"$query\"",
+                body = "Try the song title without the artist, add \"karaoke\", or paste the " +
+                    "YouTube link directly.",
+                actionLabel = "Search the sample tracks",
+                onAction = { onQueryChange("") },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.SearchOff,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(26.dp)
                     )
                 }
+            )
+
+            else -> {
+                SectionLabel("${results.size} result${if (results.size == 1) "" else "s"}")
+                Spacer(Modifier.height(Space.sm))
+                SongList(
+                    songs = results,
+                    addedIds = recentlyAddedIds,
+                    onAdd = { song ->
+                        if (!recentlyAddedIds.contains(song.videoId)) recentlyAddedIds.add(song.videoId)
+                        onAddSong(song)
+                    }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun SongResultCard(
-    song: Song,
-    isAdded: Boolean,
-    onAdd: () -> Unit
+private fun SongList(
+    songs: List<Song>,
+    addedIds: List<String>,
+    onAdd: (Song) -> Unit,
 ) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = Modifier.fillMaxWidth()
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(Space.xs),
+        contentPadding = PaddingValues(bottom = Space.xl)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SongThumbnail(
-                url = song.thumbnailUrl,
-                contentDescription = song.title,
-                modifier = Modifier.size(width = 76.dp, height = 56.dp)
+        items(songs, key = { it.videoId }) { song ->
+            SongRow(
+                song = song,
+                added = addedIds.contains(song.videoId),
+                onAdd = { onAdd(song) }
             )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = song.title,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = song.channel,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(modifier = Modifier.width(10.dp))
-            Button(
-                onClick = onAdd,
-                shape = RoundedCornerShape(12.dp),
-                colors = if (isAdded) {
-                    ButtonDefaults.buttonColors(
-                        containerColor = StagePalette.Emerald,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    )
-                } else {
-                    ButtonDefaults.buttonColors()
-                },
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
-            ) {
+        }
+    }
+}
+
+@Composable
+private fun SongRow(song: Song, added: Boolean, onAdd: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .padding(vertical = Space.xs),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SongThumbnail(
+            url = song.thumbnailUrl,
+            contentDescription = null,
+            modifier = Modifier.size(width = 72.dp, height = 54.dp)
+        )
+        Spacer(Modifier.width(Space.md))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = song.title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = song.channel,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(Space.sm))
+        TextButton(
+            onClick = onAdd,
+            enabled = !added,
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .semantics { contentDescription = if (added) "${song.title} is in the queue" else "Add ${song.title} to the queue" }
+        ) {
+            if (added) {
                 Icon(
-                    imageVector = if (isAdded) Icons.Default.Check else Icons.Default.Add,
+                    imageVector = Icons.Default.Check,
                     contentDescription = null,
-                    modifier = Modifier.size(18.dp)
+                    tint = StagePalette.Emerald,
+                    modifier = Modifier.size(16.dp)
                 )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(text = if (isAdded) "Added" else "Add")
+                Spacer(Modifier.width(Space.xs))
+                Text("Added", color = StagePalette.Emerald)
+            } else {
+                Text("Add")
             }
         }
     }

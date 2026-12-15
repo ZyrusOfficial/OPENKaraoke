@@ -6,99 +6,133 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.IOException
 
 /**
- * Length-prefixed TCP framing protocol.
+ * Length-prefixed framing over one TCP stream.
  *
- * Control frames: [4-byte big-endian length][JSON UTF-8 bytes]
- * Binary mic audio frames: [4-byte negative length (-pcm.size)][raw PCM16 bytes]
+ * A frame is four big-endian bytes followed by a payload:
  *
- * Using negative length for raw PCM audio avoids JSON serialization overhead
- * for 44.1kHz live mic streaming while keeping control frames standard JSON.
+ * | prefix | payload | meaning |
+ * | --- | --- | --- |
+ * | `> 0` | UTF-8 JSON | control message |
+ * | `< 0` | raw PCM16 mono | one microphone frame (length = `-prefix`) |
+ * | `0` | — | keep-alive / heartbeat |
+ *
+ * Negative lengths let 48 kHz microphone audio skip JSON entirely (no base64, no
+ * serialisation per 21 ms frame). Zero lets an idle Wi-Fi connection stay alive without
+ * a WebSocket layer; the receiving side simply ignores it.
+ *
+ * The JSON decoder is configured once and reused — constructing a `Json` instance per
+ * frame was measurable at 43 frames/s/guest.
  */
 object NetworkProtocol {
-    const val MAX_FRAME_BYTES = 10_000_000
-    const val MAX_AUDIO_BYTES = 65_536
 
-    private val json = Json { ignoreUnknownKeys = true }
+    /**
+     * Bumped whenever a message changes meaning.
+     *
+     * Guests send this in `Join`. A host on a newer build refuses an older guest with a
+     * readable reason instead of accepting it and then failing every message it does not
+     * understand — the "it connected but nothing works" state that is impossible to
+     * debug at a party.
+     */
+    const val PROTOCOL_VERSION = 2
+
+    /** Oldest guest protocol the host still understands. */
+    const val MIN_SUPPORTED_VERSION = 1
+
+    const val MAX_FRAME_BYTES = 1_000_000
+
+    /** One frame of 1024 samples at 16 bit is 2048 bytes; allow room for 8x that. */
+    const val MAX_AUDIO_BYTES = 32_768
+
+    /**
+     * Nominal rate the host advertises. Guests negotiate their own rate (48 k or 44.1 k)
+     * and the host keeps one AudioTrack per rate, so this is informational — it exists so
+     * a guest can show what the room expects before it has opened the mic.
+     */
+    const val PROTOCOL_SAMPLE_RATE = 48_000
+
+    /** Samples per microphone frame. Fixed so both ends can reason about latency. */
+    const val FRAME_SAMPLES = 1024
+
+    /** Bytes per microphone frame at 16 bit mono. */
+    const val FRAME_BYTES = FRAME_SAMPLES * 2
+
+    val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        isLenient = true
+    }
 
     fun <T> encodeFrame(serializer: KSerializer<T>, message: T): ByteArray {
-        val jsonBytes = json.encodeToString(serializer, message).toByteArray(Charsets.UTF_8)
-        val length = jsonBytes.size
-        val frame = ByteArray(4 + length)
-        frame[0] = (length ushr 24).toByte()
-        frame[1] = (length ushr 16).toByte()
-        frame[2] = (length ushr 8).toByte()
-        frame[3] = length.toByte()
-        System.arraycopy(jsonBytes, 0, frame, 4, length)
-        return frame
+        val payload = json.encodeToString(serializer, message).toByteArray(Charsets.UTF_8)
+        val out = ByteArray(4 + payload.size)
+        writeLength(out, payload.size)
+        System.arraycopy(payload, 0, out, 4, payload.size)
+        return out
     }
 
     fun encodeAudioFrame(pcm: ByteArray): ByteArray {
-        val taggedLen = -pcm.size
-        val frame = ByteArray(4 + pcm.size)
-        frame[0] = (taggedLen ushr 24).toByte()
-        frame[1] = (taggedLen ushr 16).toByte()
-        frame[2] = (taggedLen ushr 8).toByte()
-        frame[3] = taggedLen.toByte()
-        System.arraycopy(pcm, 0, frame, 4, pcm.size)
-        return frame
+        val out = ByteArray(4 + pcm.size)
+        writeLength(out, -pcm.size)
+        System.arraycopy(pcm, 0, out, 4, pcm.size)
+        return out
     }
 
-    fun decodeHostToClient(frame: ByteArray): HostToClient? {
-        if (frame.size < 4) return null
-        val length = ((frame[0].toInt() and 0xFF) shl 24) or
-            ((frame[1].toInt() and 0xFF) shl 16) or
-            ((frame[2].toInt() and 0xFF) shl 8) or
-            (frame[3].toInt() and 0xFF)
-        if (length <= 0 || frame.size < 4 + length) return null
-        val jsonBytes = frame.copyOfRange(4, 4 + length)
-        return json.decodeFromString(HostToClient.serializer(), String(jsonBytes, Charsets.UTF_8))
-    }
+    val keepAlive: ByteArray = ByteArray(4)
 
-    fun decodeClientToHost(frame: ByteArray): ClientToHost? {
-        if (frame.size < 4) return null
-        val length = ((frame[0].toInt() and 0xFF) shl 24) or
-            ((frame[1].toInt() and 0xFF) shl 16) or
-            ((frame[2].toInt() and 0xFF) shl 8) or
-            (frame[3].toInt() and 0xFF)
-        if (length <= 0 || frame.size < 4 + length) return null
-        val jsonBytes = frame.copyOfRange(4, 4 + length)
-        return json.decodeFromString(ClientToHost.serializer(), String(jsonBytes, Charsets.UTF_8))
-    }
+    fun decodeHostPayload(payload: ByteArray): HostToClient =
+        json.decodeFromString(HostToClient.serializer(), String(payload, Charsets.UTF_8))
 
-    fun decodeHostPayload(payload: ByteArray): HostToClient {
-        return json.decodeFromString(HostToClient.serializer(), String(payload, Charsets.UTF_8))
-    }
-
-    fun decodeClientPayload(payload: ByteArray): ClientToHost {
-        return json.decodeFromString(ClientToHost.serializer(), String(payload, Charsets.UTF_8))
-    }
+    fun decodeClientPayload(payload: ByteArray): ClientToHost =
+        json.decodeFromString(ClientToHost.serializer(), String(payload, Charsets.UTF_8))
 
     sealed class IncomingPacket {
         data class Control(val payload: ByteArray) : IncomingPacket()
         data class Audio(val pcm: ByteArray) : IncomingPacket()
+        object KeepAlive : IncomingPacket()
     }
 
+    /**
+     * Reads one packet or returns null at a clean end of stream.
+     *
+     * Throws [java.io.EOFException] only when the stream ends mid-frame, which the
+     * callers treat as a dropped connection.
+     */
     fun readPacket(input: DataInputStream): IncomingPacket? {
-        val rawLength = input.readInt()
-        if (rawLength > 0) {
-            if (rawLength > MAX_FRAME_BYTES) return null
-            val payload = ByteArray(rawLength)
-            input.readFully(payload)
-            return IncomingPacket.Control(payload)
-        } else if (rawLength < 0) {
-            val audioSize = -rawLength
-            if (audioSize <= 0 || audioSize > MAX_AUDIO_BYTES) return null
-            val pcm = ByteArray(audioSize)
-            input.readFully(pcm)
-            return IncomingPacket.Audio(pcm)
+        val prefix = try {
+            input.readInt()
+        } catch (_: java.io.EOFException) {
+            return null
         }
-        return null
+        return when {
+            prefix == 0 -> IncomingPacket.KeepAlive
+            prefix > 0 -> {
+                if (prefix > MAX_FRAME_BYTES) throw IOException("Frame too large: $prefix")
+                val payload = ByteArray(prefix)
+                input.readFully(payload)
+                IncomingPacket.Control(payload)
+            }
+            else -> {
+                val size = -prefix
+                if (size <= 0 || size > MAX_AUDIO_BYTES) throw IOException("Bad audio frame: $size")
+                val pcm = ByteArray(size)
+                input.readFully(pcm)
+                IncomingPacket.Audio(pcm)
+            }
+        }
     }
 
     fun writeFrame(output: DataOutputStream, frame: ByteArray) {
         output.write(frame)
         output.flush()
+    }
+
+    private fun writeLength(target: ByteArray, length: Int) {
+        target[0] = (length ushr 24).toByte()
+        target[1] = (length ushr 16).toByte()
+        target[2] = (length ushr 8).toByte()
+        target[3] = length.toByte()
     }
 }

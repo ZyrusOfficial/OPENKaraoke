@@ -1,5 +1,17 @@
 # OPENKaraoke — Build & Test Instructions
 
+## ✅ Easiest way to get an APK: GitHub Actions
+
+A workflow (`.github/workflows/build-apk.yml`) builds the debug APK on every push
+to `main` and to `arena/**` branches, runs the unit tests and publishes the APK to
+a rolling release:
+
+**https://github.com/ZyrusOfficial/OPENKaraoke/releases/tag/debug-latest**
+
+Download `app-debug.apk` and install it with
+`adb install app-debug.apk` (or tap the file on the phone, allowing installs from
+unknown sources). It is a debug build, signed with the standard debug keystore.
+
 ## ⚠️ Sandbox Limitation
 
 This sandbox **cannot download the Android SDK or a JDK** because Google's servers

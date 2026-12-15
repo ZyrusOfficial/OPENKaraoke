@@ -4,6 +4,7 @@ import android.content.Context
 import com.openkaraoke.audio.AudioPlayer
 import com.openkaraoke.audio.MicStreamer
 import com.openkaraoke.room.RoomManager
+import com.openkaraoke.youtube.ApiKeyPool
 import com.openkaraoke.youtube.YouTubeApi
 
 /**
@@ -13,8 +14,12 @@ object AppContainer {
 
     private const val PREFS_NAME = "openkaraoke_prefs"
     private const val KEY_YT_API = "youtube_api_key"
+    private const val KEY_YT_API_KEYS = "youtube_api_keys"
     private const val KEY_GUEST_NAME = "guest_name"
     private const val KEY_LAST_HOST = "last_host_ip"
+    private const val KEY_FORCE_MIRRORED_STAGE = "force_mirrored_stage"
+    private const val KEY_SQUASH_FOR_MIRROR = "squash_for_mirror"
+    private const val KEY_MASTER_LOCAL_SEARCH = "master_uses_own_youtube_keys"
 
     private var micStreamer: MicStreamer? = null
     private var audioPlayer: AudioPlayer? = null
@@ -26,27 +31,45 @@ object AppContainer {
     }
 
     fun getYouTubeApi(context: Context): YouTubeApi {
-        val savedKey = getSavedApiKey(context)
         val current = youTubeApi
         if (current != null) return current
-        return YouTubeApi(savedKey).also { youTubeApi = it }
+        // The pool is rebuilt from disk on first use, so a key added in a previous
+        // session keeps working without the user re-entering it.
+        val pool = ApiKeyPool(getSavedApiKeys(context))
+        return YouTubeApi(pool).also { youTubeApi = it }
     }
 
-    fun saveApiKey(context: Context, apiKey: String) {
-        val trimmed = apiKey.trim()
+    /**
+     * Every key the host has added, oldest first.
+     *
+     * Migrates the single-key value written by older builds, so an existing user does not
+     * silently lose their key when they update.
+     */
+    fun getSavedApiKeys(context: Context): List<String> {
+        val prefs = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val stored = prefs.getString(KEY_YT_API_KEYS, null)
+        if (stored != null) {
+            return stored.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        }
+        val legacy = prefs.getString(KEY_YT_API, "").orEmpty().trim()
+        if (legacy.isEmpty()) return emptyList()
+        prefs.edit().putString(KEY_YT_API_KEYS, legacy).remove(KEY_YT_API).apply()
+        return listOf(legacy)
+    }
+
+    /** Replaces the whole key list (add/remove in the settings screen). */
+    fun saveApiKeys(context: Context, keys: List<String>) {
+        val clean = keys.map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_YT_API, trimmed)
+            .putString(KEY_YT_API_KEYS, clean.joinToString("\n"))
+            .remove(KEY_YT_API)
             .apply()
-        youTubeApi = YouTubeApi(trimmed)
-    }
-
-    fun getSavedApiKey(context: Context): String {
-        return context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_YT_API, "")
-            .orEmpty()
+        youTubeApi = YouTubeApi(ApiKeyPool(clean))
     }
 
     fun saveGuestName(context: Context, name: String) {
@@ -78,6 +101,65 @@ object AppContainer {
             .getString(KEY_LAST_HOST, "")
             .orEmpty()
     }
+
+    /**
+     * The host's choice between drawing the stage on an external display and
+     * drawing it on the phone (needed when a dongle only mirrors the framebuffer).
+     * Remembered so the host does not have to re-pick after every restart.
+     */
+    fun setForceMirroredStage(context: Context, force: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_FORCE_MIRRORED_STAGE, force)
+            .apply()
+    }
+
+    fun isForceMirroredStage(context: Context): Boolean {
+        return context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_FORCE_MIRRORED_STAGE, false)
+    }
+
+    /**
+     * Some TVs / dongles stretch whatever the phone sends back to 16:9. With this
+     * on, the mirrored stage is drawn pre-squashed to the phone's real resolution so
+     * that the TV restore step lands on correct 16:9 geometry.
+     */
+    fun setSquashForMirror(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SQUASH_FOR_MIRROR, enabled)
+            .apply()
+    }
+
+    fun isSquashForMirror(context: Context): Boolean {
+        return context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SQUASH_FOR_MIRROR, false)
+    }
+
+    /**
+     * Master-guest preference: run searches on this phone's own YouTube keys instead of
+     * borrowing the host's.
+     *
+     * Off by default. The whole reason a guest types the host's PIN is to borrow the
+     * room's setup, and silently spending their own quota would be a surprise. Persisted
+     * so the choice survives a restart, and per-phone so it never leaks into the host.
+     */
+    fun setMasterUsesOwnKeys(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_MASTER_LOCAL_SEARCH, enabled)
+            .apply()
+    }
+
+    fun masterUsesOwnKeys(context: Context): Boolean =
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_MASTER_LOCAL_SEARCH, false)
 
     fun getMicStreamer(): MicStreamer {
         return micStreamer ?: MicStreamer().also { micStreamer = it }

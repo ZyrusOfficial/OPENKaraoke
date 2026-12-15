@@ -28,12 +28,18 @@ class RoomManager(
     )
     val state: StateFlow<RoomState> = _state.asStateFlow()
 
-    fun updateHostInfo(hostIp: String, hostPort: Int, hasYouTubeApiKey: Boolean): RoomState = synchronized(lock) {
+    fun updateHostInfo(
+        hostIp: String,
+        hostPort: Int,
+        hasYouTubeApiKey: Boolean,
+        roomToken: String = _state.value.roomToken
+    ): RoomState = synchronized(lock) {
         updateState {
             copy(
                 hostIp = hostIp,
                 hostPort = hostPort,
-                hasYouTubeApiKey = hasYouTubeApiKey
+                hasYouTubeApiKey = hasYouTubeApiKey,
+                roomToken = roomToken
             )
         }
     }
@@ -56,43 +62,124 @@ class RoomManager(
         }
     }
 
+    /**
+     * Re-binds a guest that reconnected on a new socket without disturbing its position.
+     *
+     * A reconnect must not look like "a new person joined": the queue is untouched, the
+     * name is refreshed, and the mic state is reset (the old capture died with the socket).
+     */
+    fun reconnectGuest(clientId: String, guestId: String, guestName: String): RoomState = synchronized(lock) {
+        clientToGuestId[clientId] = guestId
+        updateState {
+            val known = guests.any { it.id == guestId }
+            val updated = if (!known) {
+                guests + Guest(id = guestId, name = guestName.trim().ifEmpty { "Guest" })
+            } else {
+                guests.map {
+                    if (it.id == guestId) {
+                        it.copy(name = guestName.trim().ifEmpty { it.name }, isMicOn = false)
+                    } else {
+                        it
+                    }
+                }
+            }
+            copy(guests = updated)
+        }
+    }
+
     fun leaveGuest(guestId: String): RoomState = synchronized(lock) {
         clientToGuestId.entries.removeIf { it.value == guestId }
         updateState {
-            copy(guests = guests.filterNot { it.id == guestId })
+            copy(
+                guests = guests.filterNot { it.id == guestId },
+                // A guest who leaves must not leave a dangling master badge behind.
+                masterGuestId = masterGuestId?.takeIf { it != guestId }
+            )
         }
     }
 
     fun disconnectClient(clientId: String): RoomState? = synchronized(lock) {
         val guestId = clientToGuestId.remove(clientId) ?: return null
         updateState {
-            copy(guests = guests.filterNot { it.id == guestId })
+            copy(
+                guests = guests.filterNot { it.id == guestId },
+                masterGuestId = masterGuestId?.takeIf { it != guestId }
+            )
         }
     }
 
-    fun addSong(song: Song, addedByName: String? = null): RoomState = synchronized(lock) {
-        val resolvedSong = if (!addedByName.isNullOrBlank()) {
-            song.withAddedBy(addedByName)
+    fun addSong(
+        song: Song,
+        addedByName: String? = null,
+        addedById: String? = null,
+    ): RoomState = synchronized(lock) {
+        val resolvedSong = if (!addedByName.isNullOrBlank() || addedById != null) {
+            song.withAddedBy(addedByName ?: song.addedBy ?: "Guest", addedById)
         } else {
             song
         }
         updateState {
-            if (currentSong == null) {
-                copy(
+            when {
+                currentSong == null -> copy(
                     currentSong = resolvedSong,
                     isPlaying = true
                 )
-            } else {
-                val nextPos = queue.size
-                copy(
-                    queue = queue + QueueItem(song = resolvedSong, position = nextPos)
+                queue.size >= MAX_QUEUE -> this // Full: callers surface the reason; the queue does not grow.
+                else -> copy(
+                    queue = queue + QueueItem(song = resolvedSong, position = queue.size)
                 )
             }
         }
     }
 
+    /**
+     * Swaps the currently playing song for [song] (a fallback backing track or a
+     * copied alternative), keeping playback running from the start.
+     */
+    fun replaceCurrentSong(song: Song): RoomState = synchronized(lock) {
+        updateState {
+            copy(
+                currentSong = song,
+                playbackFailed = false,
+                isPlaying = true,
+                currentPositionMs = 0
+            )
+        }
+    }
+
+    /**
+     * Marks the current song as unplayable. Playback is stopped so the TV shows a
+     * static message instead of a frozen/black player, and the host is told to skip.
+     */
+    fun markCurrentSongFailed(): RoomState = synchronized(lock) {
+        updateState {
+            if (currentSong == null) this else copy(playbackFailed = true, isPlaying = false)
+        }
+    }
+
     fun guestNameFor(guestId: String): String? = synchronized(lock) {
         _state.value.guests.firstOrNull { it.id == guestId }?.name
+    }
+
+    /**
+     * True when [guestId] is the guest who queued the current song.
+     *
+     * This used to be `guestNameFor(id) == currentSong.addedBy`, which is wrong the moment
+     * two people in the room are called Alex: either of them could then ask the host to
+     * skip the other's song. Authority is compared on ids only.
+     */
+    fun isCurrentSongRequester(guestId: String): Boolean = synchronized(lock) {
+        val song = _state.value.currentSong ?: return false
+        val requesterId = song.requesterId
+        if (requesterId != null) {
+            requesterId == guestId
+        } else {
+            // Older songs (or songs added by the host) carry only a name. Fall back to a
+            // single unambiguous match, and refuse when two guests share it.
+            val name = song.addedBy ?: return false
+            val matches = _state.value.guests.filter { it.name == name }
+            matches.size == 1 && matches.first().id == guestId
+        }
     }
 
     fun removeSong(position: Int): RoomState = synchronized(lock) {
@@ -138,7 +225,13 @@ class RoomManager(
         }
     }
 
-    fun skipOrNext(): RoomState = synchronized(lock) {
+    /**
+     * Promotes the next queued song.
+     *
+     * @param reason [RoomState.ADVANCE_SKIPPED] or [RoomState.ADVANCE_SONG_ENDED], so the
+     *   UI and the logs can tell a human skip from a video that simply finished.
+     */
+    fun skipOrNext(reason: String = RoomState.ADVANCE_SKIPPED): RoomState = synchronized(lock) {
         updateState {
             val next = queue.firstOrNull()?.song
             val rest = if (queue.isNotEmpty()) {
@@ -150,7 +243,9 @@ class RoomManager(
                 currentSong = next,
                 queue = rest,
                 isPlaying = next != null,
-                currentPositionMs = 0
+                playbackFailed = false,
+                currentPositionMs = 0,
+                lastAdvance = if (next == null) null else reason
             )
         }
     }
@@ -162,8 +257,10 @@ class RoomManager(
 
     fun setMicState(guestId: String, isOn: Boolean): RoomState = synchronized(lock) {
         updateState {
+            // A guest cannot go live while the host has muted the room.
+            val requested = isOn && !guestMicMuted
             val updatedGuests = guests.map { guest ->
-                if (guest.id == guestId) guest.copy(isMicOn = isOn) else guest
+                if (guest.id == guestId) guest.copy(isMicOn = requested) else guest
             }
             copy(guests = updatedGuests)
         }
@@ -171,6 +268,54 @@ class RoomManager(
 
     fun setQrVisible(visible: Boolean): RoomState = synchronized(lock) {
         updateState { copy(qrVisible = visible) }
+    }
+
+    fun setShowStatus(visible: Boolean): RoomState = synchronized(lock) {
+        updateState { copy(showStatus = visible) }
+    }
+
+    fun toggleShowStatus(): RoomState = synchronized(lock) {
+        updateState { copy(showStatus = !showStatus) }
+    }
+
+    /**
+     * Room-wide mute of guest microphones at the host output. Each guest keeps its own
+     * toggle; this is the panic button when the room starts feeding back.
+     */
+    fun setGuestMicMuted(muted: Boolean): RoomState = synchronized(lock) {
+        updateState {
+            copy(
+                guestMicMuted = muted,
+                guests = if (muted) guests.map { it.copy(isMicOn = false) } else guests
+            )
+        }
+    }
+
+    fun toggleGuestMicMuted(): RoomState = synchronized(lock) {
+        val muted = !_state.value.guestMicMuted
+        updateState {
+            copy(
+                guestMicMuted = muted,
+                guests = if (muted) guests.map { it.copy(isMicOn = false) } else guests
+            )
+        }
+    }
+
+    /**
+     * Hands master control to [guestId] (null to clear).
+     *
+     * Master control is a *guest-side* convenience only: it lets the person holding the
+     * PIN press play/skip from their own phone instead of reaching for the host. The host
+     * keeps its own controls unconditionally, and every authority check on the wire still
+     * goes through MasterControl.isHolder bound to the socket — this field exists so
+     * the UI can show who has it.
+     */
+    fun setMasterGuest(guestId: String?): RoomState = synchronized(lock) {
+        updateState {
+            // Resolved against the live guest list: a stale id must never leave a badge
+            // pointing at somebody who already left.
+            copy(masterGuestId = guestId?.takeIf { id -> guests.any { guest -> guest.id == id } })
+        }
     }
 
     fun toggleQrVisible(): RoomState = synchronized(lock) {
@@ -185,7 +330,9 @@ class RoomManager(
             hostName = current.hostName,
             hostIp = current.hostIp,
             hostPort = current.hostPort,
-            hasYouTubeApiKey = current.hasYouTubeApiKey
+            hasYouTubeApiKey = current.hasYouTubeApiKey,
+            roomToken = current.roomToken,
+            masterGuestId = null
         )
         _state.value = fresh
         fresh
@@ -195,5 +342,15 @@ class RoomManager(
         val updated = _state.value.transform().copy(updatedAt = System.currentTimeMillis())
         _state.value = updated
         return updated
+    }
+
+    companion object {
+        /**
+         * Queue cap. A karaoke queue that grows without bound becomes a to-do list nobody
+         * can find the end of, and every entry is a video the host must eventually serve.
+         * The first song (currentSong) is never capped — an empty room must always accept
+         * one — only the waiting queue is.
+         */
+        const val MAX_QUEUE = 100
     }
 }

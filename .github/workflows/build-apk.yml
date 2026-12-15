@@ -1,0 +1,179 @@
+name: Build debug APK
+
+on:
+  push:
+    branches:
+      - main
+      - 'arena/**'
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: assembleDebug
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+
+    env:
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      ANDROID_HOME: /usr/local/lib/android/sdk
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install SDK packages (compileSdk 36)
+        run: |
+          set -euo pipefail
+          SDKMGR="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMGR" ]; then
+            SDKMGR=$(find "$ANDROID_SDK_ROOT" -name sdkmanager -type f | head -n1)
+            chmod +x "$SDKMGR"
+          fi
+          echo "Using $SDKMGR"
+          yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
+          "$SDKMGR" "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          chmod +x ./gradlew
+          # Tests are a gate, not an afterthought: the previous workflow ran them with
+          # `continue-on-error`, so a broken rule could ship in a "successful" build.
+          ./gradlew :app:testDebugUnitTest --no-daemon 2>&1 | tee /tmp/test.log
+
+      - name: Publish test results to job summary
+        if: always()
+        run: |
+          {
+            echo '## unit tests'
+            echo '```'
+            grep -E "(tests? (completed|failed)|> Task :app:test|FAILED|BUILD)" /tmp/test.log | tail -n 40 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build debug APK
+        run: |
+          set -o pipefail
+          chmod +x ./gradlew
+          # Every build gets a higher versionCode so it can update the previous one.
+          ./gradlew :app:assembleDebug -PversionCode=${{ github.run_number }} \
+            --no-daemon 2>&1 | tee /tmp/build.log
+
+      - name: Publish build log to job summary
+        if: always()
+        run: |
+          {
+            echo '## assembleDebug log (tail)'
+            echo '```'
+            grep -E "^(e:|w: .*(error|warning)|\* What went wrong|Caused by|FAILURE|Execution failed|> )" /tmp/build.log | head -n 200 || true
+            echo '```'
+            echo '### last 120 lines'
+            echo '```'
+            tail -n 120 /tmp/build.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report build log as a commit comment
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ ! -f /tmp/build.log ] && [ ! -f /tmp/test.log ]; then exit 0; fi
+          : > /tmp/comment.md
+          if [ -f /tmp/test.log ]; then
+            test_excerpt=$(grep -E "(^e: |Unresolved|FAILED|tests? failed|expected:|actual:|AssertionError|> Task :app:test.*FAILED)" /tmp/test.log | head -n 120 || true)
+            if [ -n "$test_excerpt" ]; then
+              printf 'unit test excerpt:\n%s\n\n' "$test_excerpt" >> /tmp/comment.md
+            fi
+          fi
+          if [ -f /tmp/build.log ]; then
+            excerpt=$(grep -E "^(e: |Failed to|\* What went wrong|Execution failed|Caused by:)|error:" /tmp/build.log | head -n 120 || true)
+            if [ -z "$excerpt" ]; then excerpt=$(tail -n 120 /tmp/build.log); fi
+            printf 'assembleDebug log excerpt:\n%s\n' "$excerpt" >> /tmp/comment.md
+          fi
+          jq -Rs '{body: .}' /tmp/comment.md > /tmp/comment.json
+          gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
+            --input /tmp/comment.json > /dev/null || true
+
+      - name: Publish APK to the 'debug-latest' release
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
+          echo "APK: $APK"
+          ls -l "$APK"
+          sha256sum "$APK" | tee /tmp/apk.sha256
+          BT=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -n1)
+          "$BT/apksigner" verify --print-certs "$APK" | tee /tmp/apk.certs
+          "$BT/aapt2" dump badging "$APK" | grep -E "^(package|sdkVersion|targetSdkVersion)" | tee /tmp/apk.badging
+          TAG=debug-latest
+          gh release view "$TAG" > /dev/null 2>&1 || \
+            gh release create "$TAG" --target "${GITHUB_SHA}" \
+              --title "Latest debug build" \
+              --notes "Automatically built debug APK from ${{ github.sha }}."
+          # The notes used to be written only when the release was *created*, so the
+          # "built from <commit>" line froze at whichever commit created it and was three
+          # commits stale. Restate it on every build, from a file so no YAML indentation
+          # leaks into the markdown.
+          PACKAGE=$("$BT/aapt2" dump badging "$APK" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+          VERSION=$("$BT/aapt2" dump badging "$APK" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
+          SIZE=$(stat -c%s "$APK")
+          {
+            echo "Automatically built debug APK from ${GITHUB_SHA}."
+            echo ""
+            echo '```'
+            echo "package:    $PACKAGE"
+            echo "versionCode: $VERSION"
+            echo "bytes:      $SIZE"
+            echo '```'
+          } > /tmp/release-notes.md
+          gh release edit "$TAG" --notes-file /tmp/release-notes.md
+          gh release upload "$TAG" "$APK#app-debug.apk" --clobber
+          {
+            echo "APK published to release \`$TAG\` for commit ${GITHUB_SHA}."
+            echo ""
+            echo '```'
+            cat /tmp/apk.sha256 /tmp/apk.badging
+            echo '```'
+            echo ""
+            echo "Signing certificate (must match on every build):"
+            echo '```'
+            grep -i "certificate SHA-256" /tmp/apk.certs || cat /tmp/apk.certs
+            echo '```'
+          } > /tmp/comment.md
+          jq -Rs '{body: .}' /tmp/comment.md > /tmp/comment.json
+          gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
+            --input /tmp/comment.json > /dev/null || true
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: |
+            app/build/reports/tests/testDebugUnitTest
+            app/build/test-results/testDebugUnitTest
+          if-no-files-found: ignore
+          retention-days: 7

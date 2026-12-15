@@ -8,18 +8,44 @@ android {
     namespace = "com.openkaraoke"
     compileSdk = 36
 
+    // A fixed signing key for sideloaded debug builds.
+    //
+    // The default debug keystore is generated per machine (AGP creates
+    // ~/.android/debug.keystore on first build), so every CI runner signs with a
+    // *different* certificate. Android then refuses to update an installed copy
+    // over a differently-signed one ("App not installed" / "Check the APK").
+    // Signing with this checked-in development key makes consecutive CI builds
+    // installable over each other. It is not a secret: it only signs debug builds.
+    signingConfigs {
+        create("sharedDebug") {
+            storeFile = file("openkaraoke-debug.keystore")
+            storePassword = "android"
+            keyAlias = "openkaraoke"
+            keyPassword = "android"
+        }
+    }
+
     defaultConfig {
         applicationId = "com.openkaraoke"
         minSdk = 28
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        // CI passes -PversionCode=<run number> so each published build supersedes
+        // the previous one (Android refuses to install a lower versionCode).
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+        versionName = (project.findProperty("versionName") as String?) ?: "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
         release {
+            // Deliberate tradeoff, not an oversight: the published artifact is the
+            // debug-signed build (CI runs :app:assembleDebug and uploads that), so this
+            // release block is a fallback only. Turning on R8 here would need a keep-rule
+            // pass for kotlinx.serialization's generated serializers before it could
+            // ship — an APK-breaking failure mode for a ~20 % size win that assembleDebug
+            // does not get anyway. If minify is ever enabled, validate the release build
+            // on-device before publishing it.
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -28,6 +54,7 @@ android {
         }
         debug {
             isDebuggable = true
+            signingConfig = signingConfigs.getByName("sharedDebug")
         }
     }
 
