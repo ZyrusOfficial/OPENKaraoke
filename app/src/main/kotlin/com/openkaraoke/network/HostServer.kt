@@ -340,24 +340,52 @@ class HostServer(
          * Only site-local IPv4 is considered, because that is what a QR-scanned guest can
          * reach.
          */
+        /** Android emulator NAT-internal address (QEMU user networking). Site-local,
+         *  so it passes every "is this a LAN address" test, yet unreachable from the
+         *  LAN — a QR code showing it connects guests to nothing. */
+        const val EMULATOR_NAT_IP = "10.0.2.15"
+
+        /**
+         * Picks the address guests should type or scan, from (interfaceName, address)
+         * pairs. Pure so the emulator edge cases are unit-testable.
+         *
+         * Order: anything real before [EMULATOR_NAT_IP] (globally — a QR showing
+         * 10.0.2.15 is always wrong), then wlan > ap/swlan > eth > anything else.
+         * The NAT address is still returned when it is all there is, so a NAT-only
+         * emulator shows *something* instead of nothing. Enumeration order used to
+         * break ties, which is how an LDPlayer host ended up advertising an address
+         * no guest could reach while ping to the real IP succeeded.
+         */
+        fun pickAddress(candidates: List<Pair<String, String>>): String? =
+            candidates
+                .minWithOrNull(
+                    compareBy<Pair<String, String>>(
+                        { if (it.second == EMULATOR_NAT_IP) 1 else 0 },
+                        {
+                            when {
+                                it.first.startsWith("wlan") -> 0
+                                it.first.startsWith("ap") || it.first.startsWith("swlan") -> 1
+                                it.first.startsWith("eth") -> 2
+                                else -> 3
+                            }
+                        }
+                    )
+                )
+                ?.second
+
         fun getHostIpAddress(context: Context? = null): String? {
             try {
-                val candidates = mutableListOf<Pair<Int, String>>()
+                val candidates = mutableListOf<Pair<String, String>>()
                 for (iface in NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()) {
                     if (!iface.isUp || iface.isLoopback) continue
-                    val priority = when {
-                        iface.name.startsWith("wlan") -> 0
-                        iface.name.startsWith("ap") || iface.name.startsWith("swlan") -> 1
-                        iface.name.startsWith("eth") -> 2
-                        else -> 3
-                    }
                     for (address in iface.inetAddresses.toList()) {
                         if (address is Inet4Address && !address.isLoopbackAddress && address.isSiteLocalAddress) {
-                            candidates += priority to (address.hostAddress ?: continue)
+                            val host = address.hostAddress ?: continue
+                            candidates += iface.name to host
                         }
                     }
                 }
-                candidates.minByOrNull { it.first }?.let { return it.second }
+                pickAddress(candidates)?.let { return it }
             } catch (_: Exception) {
                 // Fall through to Wi-Fi manager.
             }

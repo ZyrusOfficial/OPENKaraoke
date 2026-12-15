@@ -56,8 +56,13 @@ comment on the build commit.
    room's speakers.
 
 **Host on a PC emulator (LDPlayer, etc.)?** Use its *shared/bridged network* mode so the
-emulator gets a real LAN address — guests on NAT-only emulator networking can ping but
-never join. The app's diagnostics will tell you which case you're in.
+emulator gets a real LAN address — in NAT-only mode guests can never reach it, whatever
+they ping. The app's QR shows the address it picked; **compare it with the address you
+ping** — if they differ, that is the bug (the picker now refuses the emulator's internal
+`10.0.2.15` whenever a real LAN address exists). In shared/bridged mode, also allow the
+emulator through **Windows Firewall on private networks**: ICMP ping passes a firewall
+that blocks TCP, which looks exactly like "ping works but the app cannot connect". The
+app's diagnostics name the rest (wrong network, router AP isolation, port, room closed).
 
 ## Build from source
 
