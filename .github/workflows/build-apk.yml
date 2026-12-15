@@ -195,6 +195,21 @@ jobs:
               exit 1
             fi
             echo
+            echo '**v1 JAR signature — the check OEM installers actually make:**'
+            echo '(`apksigner verify` above does not evaluate v1 at minSdk 28; forcing'
+            echo 'min-sdk 23 makes it check, and a missing JAR signature fails here.)'
+            if "$BT/apksigner" verify -v --min-sdk-version 23 "$APK" > /tmp/sig23.log 2>&1; then
+              grep -E "Verified using v1" /tmp/sig23.log || true
+              echo '- v1 present ✓'
+            else
+              echo '- **v1 MISSING — OEM package installers (vivo, HONOR, OnePlus, Fire OS) reject v2-only APKs with a parse/invalid-package error while Pixels install them fine. This must be fixed before release.**'
+              cat /tmp/sig23.log
+              exit 1
+            fi
+            echo
+            echo '**signature files in the APK (ground truth for v1):**'
+            unzip -Z1 "$APK" | grep -E '^META-INF/[^/]+\.(SF|RSA|DSA|EC)$' || echo '- (none)'
+            echo
             echo '**dex format** (035 = Android 5+; 039+ needs Android 10+):'
             for e in $(unzip -Z1 "$APK" | grep -E '^classes[0-9]*\.dex$'); do
               printf -- '- %s: %s\n' "$e" "$(unzip -p "$APK" "$e" | head -c 8 | tr -c '[:print:]' '.')"
