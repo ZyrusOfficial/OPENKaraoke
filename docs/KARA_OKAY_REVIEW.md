@@ -86,7 +86,7 @@ already follow for YouTube — no new media pipeline required.
 | KARA-OKAY capability | OPENKaraoke today | Verdict |
 | --- | --- | --- |
 | Local song files played on the host (MIDI/KAR/MP3/video) | None — YouTube only | **TAKE (phase 1).** Host-local playback + existing state broadcast. Guests need no bytes. Biggest strategic gap: parties without internet, or when YouTube blocks a video. |
-| Five-digit numbers + keypad entry | Search box only | **TAKE (phase 2).** Assign stable numbers to the session catalog (host-defined list or hash-stable over the catalog); keypad screen; digits echoed as typed. Core PH videoke ritual. |
+| Five-digit numbers + keypad entry | Search box only | **DROPPED — product decision (2026-12-13): song numbers are not wanted.** Search-only indexing instead; see §5 for the catalog plan. |
 | Reserve list always visible across the top | Queue exists (screen/panel) | **TAKE (cheap UX).** Pin a one-line RESERVED strip on the stage view so the next singer is always in sight. |
 | Accent-insensitive search (`nino` → *Niño*) | Query passed to YouTube as-is; local rank scoring lowercases/punct-strips only | **TAKE (cheap).** Fold diacritics + case in `YouTubeApi.search` and any local filtering. YouTube forgives some of it; a local catalog would not. |
 | Music between songs (host MP3) | None | **TAKE with local files (phase 1b).** Same mechanism as local songs; pauses when a song starts. |
@@ -131,7 +131,40 @@ Only what this study surfaced (rounds 1–11 already fixed 29 code-level issues;
 collapse whitespace) before hitting the API — and the local relevance scorer already
 lowercases, so folding there keeps ranking consistent. ~10 lines, testable on the JVM.
 
-## 5. Sources
+## 5. Catalog plan — indexed, on-demand hosting (user decision)
+
+Direction chosen: **do not ship a 1.2 GB download, and do not use song numbers.**
+Instead the catalog is *indexed* and fetched **one song at a time**:
+
+```
+https://<host>/catalog/index.json      ← search index: id, title, artist, category, file URL, duration
+https://<host>/catalog/files/<id>.mp3  ← the media, fetched only when the host plays it
+```
+
+* **Search reads `index.json`** (a few hundred KB, cacheable) — no full catalog download,
+  no numbers; title/artist/diacritic-insensitive matching (the `SearchRanker.fold` path).
+* **The host fetches the file on play**, caches it, and plays it locally. Guests never
+  download media — they receive state/timecodes exactly as they do for YouTube today, so
+  guest data use stays ~0.
+* **Where the files come from** (in order of preference):
+  1. **The host's own files** (phase 1 — no server at all): local MP3/karaoke-video in
+     the host app's library, same play-and-broadcast mechanism. This is the KARA-OKAY
+     "Your own songs" behaviour and needs no hosting.
+  2. **A server the operator controls** (phase 2): the indexed layout above. Only content
+     the operator has the right to host belongs here — KARA-OKAY's catalog is *their*
+     curated asset and most karaoke arrangements are copyrighted works; re-hosting it
+     publicly is a takedown/legal risk, not a technical one. The infrastructure is
+     content-neutral: it serves whatever the operator legitimately has (their own
+     recordings, licensed/free karaoke files, converted MIDIs they may redistribute).
+* **Format note:** MP3/karaoke-video play with `MediaPlayer` on API 28 today. MIDI/KAR
+  needs a synth (FluidSynth class of dependency) — phase 2 at the earliest; converting
+  MIDIs to MP3 offline sidesteps it.
+* **Extracting a reference copy of KARA-OKAY's catalog** (for study or personal use, not
+  re-hosting): with the app installed, its download lives in
+  `Internal storage/Kara-okay/Songs` (plus `Videos`, `Sounds`) — copy with any file
+  manager; the `Kara-okay-USB-1.0.0.zip` release asset is the same idea for a USB stick.
+
+## 6. Sources
 
 * `PrinceSanguan/KARA-OKAY` — README (352 lines), `.gitignore`, tag trees, release list —
   cloned 2026-12-13 at `e60e370`.
