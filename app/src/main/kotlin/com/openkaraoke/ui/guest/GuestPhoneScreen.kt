@@ -248,6 +248,7 @@ fun GuestPhoneScreen(
                         GuestTab.Room -> RoomTab(
                             roomState = roomState,
                             guestName = guestName,
+                            guestId = guestId,
                             fallbackHostAddress = hostAddress,
                             hasMasterControl = hasMasterControl,
                             linkRttMs = linkRttMs,
@@ -623,6 +624,8 @@ private fun MicTab(
 private fun RoomTab(
     roomState: RoomState,
     guestName: String,
+    /** This phone's guest id — the member list marks "you" by id, never by name. */
+    guestId: String,
     fallbackHostAddress: String,
     hasMasterControl: Boolean,
     linkRttMs: Long,

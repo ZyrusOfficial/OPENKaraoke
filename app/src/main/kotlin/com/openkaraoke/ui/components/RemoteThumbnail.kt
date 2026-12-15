@@ -32,10 +32,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
-private object ThumbnailCache {
-    /** Decode target: rows show ~72×54 dp; 512 px covers the densest screens with margin. */
-    private const val THUMB_TARGET_PX = 512
+/** Decode target for thumbnails: rows show ~72×54 dp; 512 px covers the densest screens. */
+private const val THUMB_TARGET_PX = 512
 
+private object ThumbnailCache {
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(6, TimeUnit.SECONDS)
