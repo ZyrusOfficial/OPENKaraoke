@@ -65,26 +65,41 @@ jobs:
           mkdir -p /tmp/apk
           unzip -o -q /tmp/app.apk 'classes*.dex' -d /tmp/apk || true
           unzip -o -q /tmp/app.apk 'lib/*' -d /tmp/apk || true
-          unzip -l /tmp/app.apk | tail -n +4 | head -60 > /tmp/apk-listing.txt || true
+
+          # jadx decompile for code context around the crypto
+          JADX_URL=$(curl -fsSL https://api.github.com/repos/Skylot/jadx/releases/latest \
+            | jq -r '.assets[] | select(.name | test("^jadx-[0-9.]+\\.zip$")) | .browser_download_url' | head -1)
+          echo "jadx: $JADX_URL"
+          curl -fL --retry 3 -o /tmp/jadx.zip "$JADX_URL"
+          unzip -q /tmp/jadx.zip -d /tmp/jadx
+          JADX=$(find /tmp/jadx -name jadx -type f | head -1)
+          "$JADX" -d /tmp/jadx-out --no-imports /tmp/app.apk >/tmp/jadx.log 2>&1 || { echo "::warning::jadx exited non-zero (output may be partial)"; }
+
           {
-            find /tmp/apk -name '*.dex' -exec strings -n 4 {} \;
-            find /tmp/apk -name '*.so' -exec strings -n 6 {} \;
-          } > /tmp/allstrings.txt
-          wc -l /tmp/allstrings.txt
-          grep -Ei 'KARAUSB1|javax/crypto|SecretKey|IvParameter|AES|CBC|CTR|GCM|PKCS|Cipher|encrypt|decrypt|xor|deflate|zlib|cipher' \
-            /tmp/allstrings.txt | sort -u | head -300 > /tmp/hints.txt || true
+            echo "--- transformations / magic / key literals ---"
+            grep -rhoE 'AES[/A-Za-z0-9]*|DESede[/A-Za-z0-9]*|ARC4|ChaCha20' /tmp/jadx-out 2>/dev/null | sort -u | head -20
+            grep -rln 'KARAUSB1\|USB1\|KARA' /tmp/jadx-out/sources 2>/dev/null | head -10
+            grep -rhoE '\b[0-9a-fA-F]{32,64}\b' /tmp/jadx-out/sources /tmp/allstrings.txt 2>/dev/null | sort -u | head -20
+            grep -rhoE '[A-Za-z0-9+/]{22,44}={0,2}' /tmp/jadx-out/sources 2>/dev/null | sort -u | head -20
+            echo "--- files touching the cipher ---"
+            grep -rln 'Cipher\.\|SecretKeySpec\|IvParameterSpec' /tmp/jadx-out/sources 2>/dev/null | head -10
+          } > /tmp/summary.txt || true
+
           {
-            echo "--- apk listing (tail) ---"
-            cat /tmp/apk-listing.txt
-            echo "--- crypto/string hints ($(wc -l < /tmp/hints.txt)) ---"
-            cat /tmp/hints.txt
-          } > /tmp/report.txt
+            cat /tmp/summary.txt
+            for f in $(grep -rln 'SecretKeySpec\|IvParameterSpec' /tmp/jadx-out/sources 2>/dev/null | head -4); do
+              echo "=== $f"
+              grep -n -B4 -A22 'Cipher\.\|SecretKeySpec\|IvParameterSpec\|KARA' "$f" | head -90
+            done
+          } > /tmp/report.txt || true
+          head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
+
           python3 - <<'PY' > /tmp/notices.txt
           import pathlib
-          data = pathlib.Path('/tmp/report.txt').read_text(errors='replace').replace('\n', ' | ')
-          step = 1400
+          data = pathlib.Path('/tmp/report-cap.txt').read_text(errors='replace').replace('\n', ' | ')
+          step = 1300
           for i in range(0, len(data), step):
               print(f"::notice::app part {i // step}: {data[i:i + step]}")
           PY
           cat /tmp/notices.txt
-          echo "::notice::app probe complete"
+          echo "::notice::app probe complete ($(wc -c < /tmp/report.txt) bytes raw)"
