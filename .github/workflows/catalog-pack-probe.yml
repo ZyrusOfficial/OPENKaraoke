@@ -91,19 +91,16 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== e450 head (range copy) ==="
-            objdump -d --no-show-raw-insn --start-address=0xe450 --stop-address=0xe4b0 \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,35p'
+            echo "=== f380 bounds (first ret after start) ==="
+            objdump -d --no-show-raw-insn --start-address=0xf380 --stop-address=0x10000 \
+              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | grep -m3 -E '\\bret\\b'
           } > /tmp/summary.txt || true
 
           {
             cat /tmp/summary.txt
-            echo "=== edb0 full-block path eef6 (compress) ==="
-            objdump -d --no-show-raw-insn --start-address=0xeef6 --stop-address=0xf070 \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,95p'
-            echo "=== f380 continuation f540-f640 ==="
-            objdump -d --no-show-raw-insn --start-address=0xf540 --stop-address=0xf640 \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,60p'
+            echo "=== FULL f380 hash core ==="
+            objdump -d --no-show-raw-insn --start-address=0xf380 --stop-address=0xf900 \
+              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,240p'
           } > /tmp/report.txt || true
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
 
