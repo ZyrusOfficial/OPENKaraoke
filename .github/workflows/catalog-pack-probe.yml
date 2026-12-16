@@ -91,18 +91,19 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== nm -D Usb symbols ==="
-            nm -D /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | grep -i usb
-            echo "=== nativeUsbXor disasm ==="
-            objdump -d --no-show-raw-insn --disassemble=Java_okay_kara_engine_NativeEngine_nativeUsbXor \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,90p'
+            echo "=== strings around fopen args (0x3200-0x3500) ==="
+            dd if=/tmp/apk/lib/x86_64/libkaraoke.so bs=1 skip=$((0x3200)) count=$((0x300)) 2>/dev/null | strings -n 4
+            echo "=== APK assets (usb/key candidates) ==="
+            unzip -l /tmp/app.apk | grep -iE 'assets' | head -25
+            echo "=== .so strings: id/key/usb file names ==="
+            strings /tmp/apk/lib/x86_64/libkaraoke.so | grep -iE 'kara-usb|usb.*id|\.id$|key' | head -15
           } > /tmp/summary.txt || true
 
           {
             cat /tmp/summary.txt
-            echo "=== nativeUsbInit disasm ==="
-            objdump -d --no-show-raw-insn --disassemble=Java_okay_kara_engine_NativeEngine_nativeUsbInit \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,110p'
+            echo "=== CIPHER CORE e220 ==="
+            objdump -d --no-show-raw-insn --start-address=0xe220 --stop-address=0xe460 \
+              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,120p'
           } > /tmp/report.txt || true
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
 
