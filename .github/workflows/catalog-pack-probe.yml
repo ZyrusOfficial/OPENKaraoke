@@ -83,37 +83,25 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== native .so files ==="
-            unzip -o -q /tmp/app.apk 'lib/*' -d /tmp/apk 2>/dev/null || true
-            find /tmp/apk -name '*.so' | head -5
-            echo "=== native strings: KARAUSB / key context ==="
-            for f in $(find /tmp/apk -name '*.so'); do echo "-- $f"; strings -tx "$f" | grep -i -E 'karausb|H9D|nonce' | head -8; done
-            echo "=== hexdump around KARAUSB1 in .so ==="
-            for f in $(find /tmp/apk -name '*.so'); do
-              off=$(grep -abo 'KARAUSB1' "$f" | head -1 | cut -d: -f1)
-              if [ -n "$off" ]; then
-                echo "== $f @$off"
-                dd if="$f" bs=1 skip=$((off > 16 ? off - 16 : 0)) count=112 2>/dev/null | od -A x -t x1z | head -8
-              fi
-            done
-            echo "=== Xor construction sites ==="
-            grep -rn --include='*.java' -E 'UsbFormat\.Xor|new.*Xor' "$SRC/okay" 2>/dev/null | head -8
-            echo "=== UsbEdition xor/constructor/decryptTo ==="
-            grep -n -E 'xor|UsbEdition\(|decryptTo' "$SRC/okay/kara/usb/UsbEdition.java" 2>/dev/null | head -22
+            echo "=== UsbEdition xor lambda + keyReady (the cipher) ==="
+            sed -n '95,150p' "$SRC/okay/kara/usb/UsbEdition.java" 2>/dev/null \
+              | awk 'length($0) < 500' \
+              | grep -v -E 'checkNotNull|companion|Result\.|CloseableKt|closeFinally|createFailure|m8916|m8922' | head -50
+            echo "=== keyReady / key sources in usb package ==="
+            grep -rn 'keyReady\|Key\b\|loadLibrary\|native ' "$SRC/okay/kara/usb/"*.java 2>/dev/null \
+              | awk 'length($0) < 400' | grep -v -E 'checkNotNull|Metadata' | head -20
           } > /tmp/summary.txt || true
 
           {
             cat /tmp/summary.txt
-            echo "=== UsbFormat readPlain/readAll/decryptTo ==="
-            sed -n '160,245p' "$SRC/okay/kara/usb/UsbFormat.java" 2>/dev/null \
+            echo "=== UsbFormat readPlain/readAll ==="
+            sed -n '245,300p' "$SRC/okay/kara/usb/UsbFormat.java" 2>/dev/null \
               | awk 'length($0) < 500' \
-              | grep -v -E 'checkNotNull|companion|Result\.|CloseableKt|closeFinally|createFailure|m8916|m8922|kotlin\.jvm' | head -46
-            sed -n '300,375p' "$SRC/okay/kara/usb/UsbFormat.java" 2>/dev/null \
-              | awk 'length($0) < 500' \
-              | grep -v -E 'checkNotNull|companion|Result\.|CloseableKt|closeFinally|createFailure|m8916|m8922|kotlin\.jvm' | head -50
-            echo "=== AppContainer provideUsbEdition ==="
-            grep -n -A14 'provideUsbEdition' "$SRC/okay/kara/di/AppContainer.java" 2>/dev/null \
-              | awk 'length($0) < 500' | head -24
+              | grep -v -E 'checkNotNull|companion|Result\.|CloseableKt|closeFinally|createFailure|m8916|m8922|kotlin\.jvm' | head -48
+            echo "=== arm64 KARAUSB search ==="
+            grep -abo 'KARAUSB' /tmp/apk/lib/arm64-v8a/libkaraoke.so 2>/dev/null | head -4
+            echo "=== JNI natives in usb ==="
+            grep -rn 'System.loadLibrary\| native ' "$SRC/okay/kara/" 2>/dev/null | awk 'length($0) < 300' | head -10
           } > /tmp/report.txt || true
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
 
