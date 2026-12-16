@@ -87,11 +87,62 @@ jobs:
 
           {
             cat /tmp/summary.txt
-            for f in $(grep -rln 'SecretKeySpec\|IvParameterSpec' /tmp/jadx-out/sources 2>/dev/null | head -4); do
-              echo "=== $f"
-              grep -n -B4 -A22 'Cipher\.\|SecretKeySpec\|IvParameterSpec\|KARA' "$f" | head -90
-            done
+            echo "--- AES use sites ---"
+            grep -rn -B3 -A14 'AES/CBC\|AES/CTR\|PKCS5' /tmp/jadx-out/sources 2>/dev/null | head -80
+            echo "--- key constant context ---"
+            grep -rn -B3 -A8 '08b926448d86528e697981ddd30459f7' /tmp/jadx-out/sources 2>/dev/null | head -50
+            echo "--- UsbFormat crypto core ---"
+            grep -n -B3 -A24 'AES\|Cipher\|decrypt\|KARAUSB\|IvParameter\|SecretKey\|getInstance\|Key' \
+              /tmp/jadx-out/sources/okay/kara/usb/UsbFormat.java 2>/dev/null | head -170
+            echo "--- AppContainer key wiring ---"
+            grep -n -B3 -A14 'Key\|AES\|Cipher\|08b9\|Secret' \
+              /tmp/jadx-out/sources/okay/kara/di/AppContainer.java 2>/dev/null | head -70
           } > /tmp/report.txt || true
+
+          # fetch the USB bundle and attempt real decryption of index.kdat
+          python3 -m pip install --quiet pycryptodome
+          curl -fL --retry 3 -o /tmp/usb.zip \
+            'https://github.com/PrinceSanguan/KARA-OKAY/releases/download/usb-v1.0.0/Kara-okay-USB-1.0.0.zip'
+          python3 - <<'PY' >> /tmp/report.txt 2>&1 || true
+          import re
+          import sys
+          import zipfile
+
+          from Crypto.Cipher import AES
+
+          with zipfile.ZipFile('/tmp/usb.zip') as z:
+              name = next(n for n in z.namelist() if n.endswith('index.kdat'))
+              data = z.read(name)
+          if data[:8] != b'KARAUSB1':
+              print('decrypt: unexpected magic', data[:8])
+              sys.exit(0)
+          payload = data[32:]
+          key = bytes.fromhex('08b926448d86528e697981ddd30459f7')
+          combos = [
+              (key, data[8:24], 32),
+              (key, data[8:16] + b'\x00' * 8, 32),
+              (key, b'\x00' * 16, 32),
+              (key, data[16:32], 32),
+              (key, data[32:48], 48),
+          ]
+          print(f'decrypt: payload={len(payload)} combos={len(combos)}')
+          for k, iv, ct_off in combos:
+              try:
+                  pt = AES.new(k, AES.MODE_CBC, iv).decrypt(data[ct_off:])
+              except Exception as exc:
+                  print('decrypt: aes error', exc)
+                  sys.exit(0)
+              pad = pt[-1]
+              if 1 <= pad <= 16 and pt[-pad:] == bytes([pad]) * pad:
+                  body = pt[:-pad]
+                  print(f'decrypt: SUCCESS key={k.hex()} iv={iv.hex()} ct_off={ct_off} len={len(body)}')
+                  print('head:', body[:80].hex())
+                  print('ascii:', ''.join(chr(b) if 32 <= b < 127 else '.' for b in body[:160]))
+                  hits = [m.group().decode('ascii', 'replace') for m in re.finditer(rb'[\x20-\x7e]{6,}', body[:8192])]
+                  print('strings:', hits[:15])
+                  sys.exit(0)
+          print('decrypt: no combo produced valid PKCS7 padding')
+          PY
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
 
           python3 - <<'PY' > /tmp/notices.txt
