@@ -91,18 +91,21 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== movabs immediates in nativeUsbInit range (key bytes?) ==="
-            objdump -d --no-show-raw-insn --start-address=0xd710 --stop-address=0xe160 \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | grep -E 'movabs|mov\s+\$0x[0-9a-f]{8,}' | head -30
-            echo "=== keystore global region: 0x1d600-0x1d6c0 in file ==="
-            dd if=/tmp/apk/lib/x86_64/libkaraoke.so bs=1 skip=$((0x1d600)) count=$((0xc0)) 2>/dev/null | od -A x -t x1z | head -10
+            echo "=== PERMUTATION e5d0 ==="
+            objdump -d --no-show-raw-insn --start-address=0xe5d0 --stop-address=0xe6e0 \
+              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,80p'
           } > /tmp/summary.txt || true
 
           {
             cat /tmp/summary.txt
-            echo "=== KEYSTREAM GEN e800 ==="
-            objdump -d --no-show-raw-insn --start-address=0xe800 --stop-address=0xe9a0 \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,90p'
+            echo "=== init calls da6b-dd80 (PLT names) ==="
+            objdump -d --no-show-raw-insn --start-address=0xda6b --stop-address=0xdd80 \
+              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | grep -E 'call|cc623af3' | head -40
+            echo "=== dc00-dc60 context ==="
+            objdump -d --no-show-raw-insn --start-address=0xdbf0 --stop-address=0xdc80 \
+              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,50p'
+            echo "=== APK META-INF / usb entries ==="
+            unzip -l /tmp/app.apk | grep -iE 'META-INF|usb|\.id|signer' | head -15
           } > /tmp/report.txt || true
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
 
