@@ -91,16 +91,139 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== f380 bounds (first ret after start) ==="
-            objdump -d --no-show-raw-insn --start-address=0xf380 --stop-address=0x10000 \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | grep -m3 -E '\\bret\\b'
+            echo "=== candidate signer inputs ==="
+            mkdir -p /tmp/cand
+            python3 - <<'PYX'
+          import hashlib, struct, os
+          data = open('/tmp/app.apk', 'rb').read()
+          idx = data.rfind(b'APK Sig Block 42')
+          bs2 = struct.unpack_from('<Q', data, idx - 8)[0]
+          pairs_start = idx - 8 - (bs2 - 24)
+          p, pend = pairs_start, idx - 8
+          val = None
+          while p + 12 <= pend:
+              ln = struct.unpack_from('<Q', data, p)[0]
+              pid = struct.unpack_from('<I', data, p + 8)[0]
+              if pid == 0x7109871a:
+                  val = data[p + 12:p + 8 + ln]
+                  break
+              p += 8 + ln
+          assert val, 'no v2 signer'
+          open('/tmp/cand/signerval.bin', 'wb').write(val)
+          c = val.find(bytes.fromhex('3082'))
+          cl = struct.unpack_from('>H', val, c + 2)[0] + 4
+          cert = val[c:c+cl]
+          open('/tmp/cand/cert.der', 'wb').write(cert)
+          open('/tmp/cand/certsha.bin', 'wb').write(hashlib.sha256(cert).digest())
+          open('/tmp/cand/valsha.bin', 'wb').write(hashlib.sha256(val).digest())
+          l1 = struct.unpack_from('<I', val, 0)[0]
+          open('/tmp/cand/signeddata.bin', 'wb').write(val[4:4+l1])
+          print('extracted:', sorted(os.listdir('/tmp/cand')), 'l1', l1)
+          PYX
           } > /tmp/summary.txt || true
 
           {
             cat /tmp/summary.txt
-            echo "=== FULL f380 hash core ==="
-            objdump -d --no-show-raw-insn --start-address=0xf380 --stop-address=0xf900 \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,240p'
+            echo "=== native hash harness ==="
+            cat > /tmp/krun.c <<'KC'
+          #define _GNU_SOURCE
+          #include <stdio.h>
+          #include <stdint.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <dlfcn.h>
+          #include <elf.h>
+          #include <sys/mman.h>
+          #include <unistd.h>
+          static uint64_t BASE = 0x60000000000ULL;
+          int main(void) {
+              FILE *f = fopen("/tmp/apk/lib/x86_64/libkaraoke.so", "rb");
+              if (!f) { printf("no so\n"); return 1; }
+              fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+              uint8_t *file = malloc(sz); fread(file, 1, sz, f); fclose(f);
+              Elf64_Ehdr *eh = (void *)file;
+              Elf64_Phdr *ph = (void *)(file + eh->e_phoff);
+              uint64_t end = 0;
+              for (int i = 0; i < eh->e_phnum; i++)
+                  if (ph[i].p_type == 1 && ph[i].p_vaddr + ph[i].p_memsz > end)
+                      end = ph[i].p_vaddr + ph[i].p_memsz;
+              void *m = mmap((void *)BASE, (end + 0xfff) & ~0xfffULL,
+                             PROT_READ | PROT_WRITE | PROT_EXEC,
+                             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+              if (m == MAP_FAILED) { perror("mmap"); return 1; }
+              for (int i = 0; i < eh->e_phnum; i++)
+                  if (ph[i].p_type == 1)
+                      memcpy((void *)(BASE + ph[i].p_vaddr), file + ph[i].p_offset, ph[i].p_filesz);
+              Elf64_Shdr *sh = (void *)(file + eh->e_shoff);
+              const char *shstr = (char *)file + sh[eh->e_shstrndx].sh_offset;
+              Elf64_Shdr *rela = NULL, *dynsym = NULL, *dynstr = NULL;
+              for (int i = 0; i < eh->e_shnum; i++) {
+                  if (!strcmp(shstr + sh[i].sh_name, ".rela.dyn")) rela = &sh[i];
+                  if (!strcmp(shstr + sh[i].sh_name, ".dynsym")) dynsym = &sh[i];
+                  if (!strcmp(shstr + sh[i].sh_name, ".dynstr")) dynstr = &sh[i];
+              }
+              int nrel = rela->sh_size / sizeof(Elf64_Rela);
+              Elf64_Rela *ra = (void *)(file + rela->sh_offset);
+              int unresolved = 0;
+              for (int i = 0; i < nrel; i++) {
+                  uint32_t type = ELF64_R_TYPE(ra[i].r_info);
+                  if (type == 8) { /* R_X86_64_RELATIVE */
+                      *(uint64_t *)(BASE + ra[i].r_offset) = BASE + ra[i].r_addend;
+                  } else if (type == 6 || type == 7) { /* GLOB_DAT / JUMP_SLOT */
+                      uint32_t sym = ELF64_R_SYM(ra[i].r_info);
+                      Elf64_Sym *s = (void *)(file + dynsym->sh_offset + sym * sizeof(Elf64_Sym));
+                      const char *nm = (char *)file + dynstr->sh_offset + s->st_name;
+                      void *fn = dlsym(RTLD_DEFAULT, nm);
+                      if (fn) *(uint64_t *)(BASE + ra[i].r_offset) = (uint64_t)fn;
+                      else unresolved++;
+                  }
+              }
+              printf("relocs done, unresolved syms: %d\n", unresolved);
+              typedef void (*fn_init)(void *, uint64_t);
+              typedef uint64_t (*fn_upd)(void *, const void *, uint64_t);
+              typedef void (*fn_fin)(void *, void *);
+              typedef void (*fn_one)(void *, uint64_t, uint64_t, uint64_t, const void *, uint64_t);
+              fn_init ed20 = (fn_init)(BASE + 0xed20);
+              fn_upd edb0 = (fn_upd)(BASE + 0xedb0);
+              fn_fin a50  = (fn_fin)(BASE + 0x10a50);
+              fn_one b70  = (fn_one)(BASE + 0x10b70);
+              /* mix key */
+              uint8_t data32[32] = {0xf9,0xc7,0x7d,0x5c,0x5f,0xb3,0x63,0x0c,0x17,0x82,0x07,0x16,0x08,0xf2,0x03,0xbc,
+                                    0x69,0x3c,0xc6,0x17,0x6f,0x29,0x0d,0xc8,0x08,0x51,0x1f,0x00,0xc2,0xd0,0x41,0xc9};
+              uint8_t mix[32]; uint32_t eax = 0xcc623af3u;
+              for (int i = 0; i < 32; i++) {
+                  uint32_t t = eax ^ 0x6a09e667u;
+                  t ^= t >> 15; t *= 0x2c1b3c6du; t ^= t >> 12; t *= 0x297a2d39u; t ^= t >> 15;
+                  mix[i] = (uint8_t)(t ^ data32[i]);
+                  eax += 0x9e3779b9u;
+              }
+              const char *names[] = {"cert.der","signerval.bin","signeddata.bin","certsha.bin","valsha.bin"};
+              for (int c = 0; c < 5; c++) {
+                  char path[128]; snprintf(path, sizeof path, "/tmp/cand/%s", names[c]);
+                  FILE *cf = fopen(path, "rb"); if (!cf) continue;
+                  fseek(cf, 0, SEEK_END); long cl = ftell(cf); fseek(cf, 0, SEEK_SET);
+                  uint8_t *cand = malloc(cl); fread(cand, 1, cl, cf); fclose(cf);
+                  uint8_t d64[64]; memset(d64, 0, 64);
+                  b70(d64, 0x40, 0, 0, cand, (uint64_t)cl);
+                  static _Alignas(16) uint8_t ctx[0x100];
+                  memset(ctx, 0, 0x100);
+                  ed20(ctx, 0x40);
+                  edb0(ctx, mix, 32);
+                  edb0(ctx, d64, 64);
+                  edb0(ctx, "kara-usb-1", 10);
+                  uint8_t key[64]; memset(key, 0, 64);
+                  a50(ctx, key);
+                  printf("%s key=", names[c]);
+                  for (int i = 0; i < 32; i++) printf("%02x", key[i]);
+                  printf(" inner=");
+                  for (int i = 0; i < 8; i++) printf("%02x", d64[i]);
+                  printf("\n");
+                  free(cand);
+              }
+              return 0;
+          }
+          KC
+            gcc -O2 -o /tmp/krun /tmp/krun.c -ldl && /tmp/krun
           } > /tmp/report.txt || true
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
 
