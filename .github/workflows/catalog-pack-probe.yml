@@ -91,86 +91,19 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== KPAK full parse ==="
-            curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/kz.zip \
-              "https://github.com/PrinceSanguan/KARA-OKAY/releases/download/usb-v1.0.0/Kara-okay-USB-1.0.0.zip" \
-              || echo "kz curl failed"
-            python3 - <<'PYD' 2>&1
-          import struct, zipfile, json, traceback, collections
-          try:
-              M32 = 0xFFFFFFFF
-              KEY = bytes.fromhex('cb66f8dba48a131556bc26b5c90cc589960923121195e6bc81e1ee3802178a0e')
-
-              def rotl(x, n): return ((x << n) | (x >> (32 - n))) & M32
-              def qr(s, a, b, c, d):
-                  s[a] = (s[a] + s[b]) & M32; s[d] ^= s[a]; s[d] = rotl(s[d], 16)
-                  s[c] = (s[c] + s[d]) & M32; s[b] ^= s[c]; s[b] = rotl(s[b], 12)
-                  s[a] = (s[a] + s[b]) & M32; s[d] ^= s[a]; s[d] = rotl(s[d], 8)
-                  s[c] = (s[c] + s[d]) & M32; s[b] ^= s[c]; s[b] = rotl(s[b], 7)
-              def block(key, counter, nonce):
-                  st = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]
-                  st += list(struct.unpack('<8I', key))
-                  st += [counter & M32, (counter >> 32) & M32]
-                  st += [nonce & M32, (nonce >> 32) & M32]
-                  w = st[:]
-                  for _ in range(10):
-                      qr(w,0,4,8,12); qr(w,1,5,9,13); qr(w,2,6,10,14); qr(w,3,7,11,15)
-                      qr(w,0,5,10,15); qr(w,1,6,11,12); qr(w,2,7,8,13); qr(w,3,4,9,14)
-                  return struct.pack('<16I', *[(w[i]+st[i]) & M32 for i in range(16)])
-
-              def decrypt(blob):
-                  nonce = struct.unpack_from('<Q', blob, 8)[0]
-                  plen = struct.unpack_from('<Q', blob, 16)[0]
-                  ct = blob[32:32+plen]
-                  out = bytearray(plen)
-                  pos = 0
-                  while pos < plen:
-                      ks = block(KEY, pos >> 6, nonce)
-                      off = pos & 63
-                      n = min(64 - off, plen - pos)
-                      for i in range(n):
-                          out[pos + i] = ct[pos + i] ^ ks[off + i]
-                      pos += n
-                  return bytes(out)
-
-              z = zipfile.ZipFile('/tmp/kz.zip')
-              names = z.namelist()
-              kpa = sorted([n for n in names if n.endswith('.kpak')], key=lambda n: z.getinfo(n).file_size)[0]
-              pk = decrypt(z.read(kpa))
-              magic, ver, count, tbl = struct.unpack_from('<4sIII', pk, 0)
-              print('header:', magic, 'ver', ver, 'count', count, 'tbl', tbl)
-              p = 16
-              entries = []
-              for i in range(count):
-                  ln = struct.unpack_from('<H', pk, p)[0]
-                  path = pk[p+2:p+2+ln].decode('utf-8', 'replace')
-                  off, z2, ln2, crc = struct.unpack_from('<IIII', pk, p+2+ln)
-                  entries.append((path, off, z2, ln2, crc))
-                  p += 2 + ln + 16
-              print('table ends at', p, 'first data off', entries[0][1])
-              exts = collections.Counter(e[0].rsplit('.', 1)[-1].lower() for e in entries)
-              print('extensions:', dict(exts))
-              for e in entries[:8]:
-                  print('  entry:', e)
-              # verify contiguity
-              gaps = [(entries[i][0], entries[i+1][1] - (entries[i][1] + entries[i][3]))
-                      for i in range(len(entries)-1)]
-              bad = [g for g in gaps if g[1] != 0]
-              print('noncontiguous gaps:', len(bad), bad[:4])
-              # payload magic of first 3 entries
-              for e in entries[:3]:
-                  data = pk[e[1]:e[1]+e[3]]
-                  print('payload', e[0].split("/")[-1][:40], 'len', len(data),
-                        'head', data[:16].hex(),
-                        'ascii', ''.join(chr(c) if 32 <= c < 127 else '.' for c in data[:16]))
-              # manifest extras: video/lyrics keys
-              man = json.loads(decrypt(z.read([n for n in names if n.endswith('index.kdat')][0])))
-              for it in man['items']:
-                  if it['kind'] != 'songs':
-                      print('item', it['kind'], it.get('key'), it.get('bytes'))
-          except Exception:
-              traceback.print_exc()
-          PYD
+            echo "=== kotlin: nativeUsbXor call sites + KPAK reader ==="
+            grep -rn "nativeUsbXor" /tmp/jadx-out --include=*.java -l | head -10
+            for f in $(grep -rn "nativeUsbXor" /tmp/jadx-out --include=*.java -l | head -4); do
+              echo "=== FILE $f ==="
+              grep -n "nativeUsbXor" "$f" | head -6
+              for n in $(grep -n "nativeUsbXor" "$f" | head -3 | cut -d: -f1); do
+                a=$((n-18)); b=$((n+14)); [ $a -lt 1 ] && a=1
+                echo "--- ctx $n ---"
+                sed -n "${a},${b}p" "$f"
+              done
+            done
+            echo "=== KPAK string refs ==="
+            grep -rn '"KPAK"' /tmp/jadx-out --include=*.java | head -5
           } > /tmp/summary.txt || true
 
           {
