@@ -91,21 +91,23 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== PERMUTATION e5d0 ==="
-            objdump -d --no-show-raw-insn --start-address=0xe5d0 --stop-address=0xe6e0 \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,80p'
+            echo "=== KEY SOURCE 0x4018 (32 bytes) ==="
+            dd if=/tmp/apk/lib/x86_64/libkaraoke.so bs=1 skip=$((0x4018)) count=32 2>/dev/null | od -A x -t x1z
+            echo "=== CHACHA IV 0x35ba (16 bytes) ==="
+            dd if=/tmp/apk/lib/x86_64/libkaraoke.so bs=1 skip=$((0x35ba)) count=16 2>/dev/null | od -A x -t x1z
+            echo "=== same regions in armeabi ==="
+            off=$(grep -abo 'kara-usb-1' /tmp/apk/lib/armeabi-v7a/libkaraoke.so | head -1 | cut -d: -f1)
+            echo "armeabi kara-usb-1@$off"
           } > /tmp/summary.txt || true
 
           {
             cat /tmp/summary.txt
-            echo "=== init calls da6b-dd80 (PLT names) ==="
-            objdump -d --no-show-raw-insn --start-address=0xda6b --stop-address=0xdd80 \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | grep -E 'call|cc623af3' | head -40
-            echo "=== dc00-dc60 context ==="
-            objdump -d --no-show-raw-insn --start-address=0xdbf0 --stop-address=0xdc80 \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,50p'
-            echo "=== APK META-INF / usb entries ==="
-            unzip -l /tmp/app.apk | grep -iE 'META-INF|usb|\.id|signer' | head -15
+            echo "=== e5d0 TAIL (state add? ret) ==="
+            objdump -d --no-show-raw-insn --start-address=0xe6e0 --stop-address=0xe800 \
+              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,70p'
+            echo "=== post-key calls dc80-dd40 ==="
+            objdump -d --no-show-raw-insn --start-address=0xdc80 --stop-address=0xdd40 \
+              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | grep -E 'call|movdqa|movaps|0x1d610' | head -30
           } > /tmp/report.txt || true
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
 
