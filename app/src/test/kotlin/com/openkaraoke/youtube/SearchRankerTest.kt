@@ -126,4 +126,39 @@ class SearchRankerTest {
             assertEquals(first, SearchRanker.rank(videos, query = "karaoke song").map { it.videoId })
         }
     }
+
+    @Test
+    fun `fold strips diacritics and case`() {
+        assertEquals("nino", SearchRanker.fold("Niño"))
+        assertEquals("nino sin ti", SearchRanker.fold("  NIÑO  Sin Ti "))
+        assertEquals("cafe", SearchRanker.fold("Café"))
+        assertEquals("abc", SearchRanker.fold("ÁbC"))
+    }
+
+    @Test
+    fun `a typed nino ranks a nino title`() {
+        val ranked = SearchRanker.rank(
+            listOf(
+                video("v1", "Some Unrelated Song"),
+                video("v2", "Niño Sin Ti (Karaoke)")
+            ),
+            query = "nino"
+        )
+        assertEquals("v2", ranked.first().videoId)
+    }
+
+    @Test
+    fun `a typed dont matches dont start now`() {
+        val ranked = SearchRanker.rank(
+            listOf(
+                video("v1", "Dont Stop Me Now Karaoke"),
+                video("v2", "Don't Start Now (Karaoke)")
+            ),
+            query = "dont start now"
+        )
+        assertEquals("v2", ranked.first().videoId)
+        // The apostrophe is dropped, not turned into a word break: "dont" is one token.
+        assertTrue(SearchRanker.score(video("v2", "Don't Start Now (Karaoke)"), listOf("dont")) >=
+            SearchRanker.score(video("v1", "Unrelated"), listOf("dont")))
+    }
 }

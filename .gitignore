@@ -59,3 +59,6 @@ Thumbs.db
 
 # Development signing key for sideloadable debug builds (not a secret: debug only)
 !app/openkaraoke-debug.keystore
+
+# Rebuilt catalog index (published as a release asset, never committed)
+/index.json

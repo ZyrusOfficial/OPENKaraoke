@@ -1,0 +1,40 @@
+# Rebuild the karaoke catalog index after the `catalog` release changes.
+#
+# Songs are uploaded as release assets (web drag & drop, or `gh release upload`).
+# Asset changes do not reliably fire release webhooks, so the dependable path is
+# the manual button: Actions → "Rebuild catalog index" → Run workflow. The
+# release triggers below are best-effort extras for publish/metadata edits.
+name: Rebuild catalog index
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published, edited]
+
+permissions:
+  contents: write # upload index.json as a release asset
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Rebuild index.json from release assets
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/build_catalog_index.py
+
+      - name: Publish index.json as a release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The script exits 0 without writing index.json when the release does
+          # not exist yet; only publish when there is something to publish.
+          if [ -f index.json ]; then
+            gh release upload catalog index.json --clobber
+          else
+            echo "no index.json produced (no catalog release?) — skipping publish"
+          fi

@@ -22,6 +22,12 @@ android {
             storePassword = "android"
             keyAlias = "openkaraoke"
             keyPassword = "android"
+            // Sign with v1 (JAR) as well as v2/v3. AGP turns v1 off for minSdk >= 26,
+            // and a genuine Android 9 verifies v2 natively — but v1 costs ~nothing and
+            // removes the one scheme-level difference between this APK and sideloaded
+            // APKs that install fine on the same device (KARA-OKAY, for one).
+            enableV1Signing = true
+            enableV2Signing = true
         }
     }
 

@@ -8,6 +8,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.text.Normalizer
 import java.util.concurrent.TimeUnit
 
 /**
@@ -65,7 +66,11 @@ class YouTubeApi(private val pool: ApiKeyPool = ApiKeyPool()) {
             throw IllegalStateException("YouTube Data API v3 key is not configured.")
         }
 
-        val karaokeQuery = if (trimmed.contains("karaoke", ignoreCase = true)) trimmed else "$trimmed karaoke"
+        // Fold accents and case before querying: a typed `nino` must find *Niño*.
+        // YouTube mostly does that on its own, but the ranker below scores results
+        // against exactly this string, so folding here keeps recall and ranking honest.
+        val folded = SearchRanker.fold(trimmed)
+        val karaokeQuery = if (folded.contains("karaoke")) folded else "$folded karaoke"
 
         val body = executeWithKeyRotation { key ->
             "$baseUrl/search".toHttpUrl().newBuilder()
@@ -264,7 +269,9 @@ class YouTubeApi(private val pool: ApiKeyPool = ApiKeyPool()) {
     }
 
     private fun normaliseTitle(title: String): String =
-        title.lowercase()
+        SearchRanker.fold(title)
+            // Apostrophes dropped, not split, so "Don't Stop" dedups against "dont stop".
+            .replace(Regex("[’'`´]"), "")
             .replace(Regex("[\\s\\p{Punct}]+"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
@@ -455,8 +462,22 @@ object SearchRanker {
         return score
     }
 
+    /**
+     * Case- and diacritic-folding, so a typed `nino` matches *Niño* and `cafe` matches
+     * *Café* — the way a person types at a party. Punctuation is left to [normalise],
+     * because apostrophes are dropped there while hyphens stay separators.
+     */
+    fun fold(text: String): String =
+        Normalizer.normalize(text, Normalizer.Form.NFD)
+            .replace(Regex("\\p{M}+"), "")
+            .lowercase()
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
     private fun normalise(text: String): String =
-        text.lowercase()
+        fold(text)
+            // Apostrophes are dropped, not split: `dont` must match *Don't*.
+            .replace(Regex("[’'`´]"), "")
             .replace(Regex("[\\s\\p{Punct}]+"), " ")
             .trim()
 }

@@ -1,0 +1,104 @@
+# Proves tools/setup-catalog.ps1 parses and runs on a real Windows machine
+# (Windows PowerShell 5.1 and pwsh 7), including the `iex` path the user's
+# one-liner uses, before that one-liner ever reaches a user's PC.
+name: Verify catalog setup script
+
+on:
+  push:
+    paths:
+      - tools/setup-catalog.ps1
+      - .github/workflows/verify-setup-script.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $errs = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'tools\setup-catalog.ps1'), [ref]$null, [ref]$errs)
+          if ($errs.Count) { $errs | ForEach-Object { Write-Host $_.ToString() }; exit 1 }
+          Write-Host 'PARSE OK (Windows PowerShell 5.1)'
+
+      - name: Parse with pwsh 7
+        shell: pwsh
+        run: |
+          $errs = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'tools/setup-catalog.ps1'), [ref]$null, [ref]$errs)
+          if ($errs.Count) { $errs | ForEach-Object { Write-Host $_.ToString() }; exit 1 }
+          Write-Host 'PARSE OK (pwsh 7)'
+
+      - name: Raw URL used by the one-liner is fetchable
+        shell: powershell
+        run: |
+          $ref = if ($env:GITHUB_HEAD_REF) { $env:GITHUB_HEAD_REF } else { $env:GITHUB_REF_NAME }
+          $url = "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$ref/tools/setup-catalog.ps1"
+          for ($i = 1; $i -le 6; $i++) {
+            try {
+              $body = (Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 30).Content
+              if ($body -match 'OPENKaraoke catalog setup') { Write-Host "raw URL OK (attempt ${i}): $url"; exit 0 }
+              Write-Host "attempt ${i}: fetched but content mismatch"
+            } catch { Write-Host "attempt ${i} failed: $_" }
+            Start-Sleep -Seconds 5
+          }
+          Write-Host "raw URL never served the script: $url"
+          exit 1
+
+      - name: 'Negative test: a non-repo folder must fail clearly'
+        shell: powershell
+        run: |
+          $work = Join-Path $env:USERPROFILE 'OPENKaraoke'
+          if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+          New-Item -ItemType Directory -Path $work -Force | Out-Null
+          Set-Content -Path (Join-Path $work 'stray.txt') -Value 'not a repo'
+          $env:OPENKARAOKE_DRYRUN = '1'
+          $failed = $false
+          try { & (Join-Path $PWD 'tools\setup-catalog.ps1') }
+          catch { $failed = $true; Write-Host "expected failure: $($_.Exception.Message)" }
+          Remove-Item -Recurse -Force $work
+          if (-not $failed) { Write-Host 'script unexpectedly succeeded on a non-repo folder'; exit 1 }
+
+      - name: 'Dry-run E2E through the iex path (empty inbox, then a song)'
+        shell: powershell
+        run: |
+          $phase = 'startup'
+          try {
+            $work = Join-Path $env:USERPROFILE 'OPENKaraoke'
+            if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+            $env:OPENKARAOKE_DRYRUN = '1'
+
+            $phase = 'run 1 (fresh clone, empty inbox)'
+            Write-Host '::notice::E2E phase: run 1 start'
+            iex (Get-Content (Join-Path $PWD 'tools\setup-catalog.ps1') -Raw)
+            if (-not (Test-Path (Join-Path $work '.git'))) { throw 'clone missing after run 1' }
+            Write-Host '::notice::E2E phase: run 1 done (clone + setup OK)'
+
+            $phase = 'prepare test song'
+            New-Item -ItemType Directory -Path (Join-Path $work 'inbox') -Force | Out-Null
+            Set-Content -Path (Join-Path $work 'inbox\AC Test - Song.mp3') -Value 'dry-run audio stand-in'
+
+            $phase = 'run 2 (song present, commit path)'
+            Write-Host '::notice::E2E phase: run 2 start'
+            iex (Get-Content (Join-Path $PWD 'tools\setup-catalog.ps1') -Raw)
+            Write-Host '::notice::E2E phase: run 2 done'
+
+            $phase = 'assert commit'
+            $raw = git -C $work log -1 --name-only --pretty=format:%s
+            if ($LASTEXITCODE -ne 0) { throw "git log failed (exit $LASTEXITCODE)" }
+            $log = ($raw -join "`n")   # native stdout arrives as an array of lines
+            Write-Host ('::notice::commit log: ' + ($log -replace "`r?`n", ' | '))
+            if ($log -notmatch 'Upload 1 file') { throw "commit message unexpected: $log" }
+            if ($log -notmatch 'AC Test - Song\.mp3') { throw "commit does not contain the test song: $log" }
+            Write-Host 'E2E OK'
+          } catch {
+            Write-Host "::error::E2E failed at [$phase]: $($_.Exception.Message)"
+            Write-Host ($_ | Out-String)
+            exit 1
+          }

@@ -62,6 +62,94 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Android Lint (minSdk 28 compatibility gate)
+        run: |
+          set -o pipefail
+          chmod +x ./gradlew
+          # Lint's NewApi detector checks every call against minSdk 28, which is the
+          # mechanical answer to "does this work on Android 9": any API newer than 28
+          # reached without a guard fails here instead of on a user's phone.
+          ./gradlew :app:lintDebug --no-daemon 2>&1 | tee /tmp/lint.log
+
+      - name: Publish lint findings to job summary
+        if: always()
+        run: |
+          {
+            echo '## android lint (minSdk 28 gate)'
+            echo '```'
+            grep -E "(error:|Error:|BUILD|FAILURE|\* What went wrong)" /tmp/lint.log | head -n 80 || true
+            echo '```'
+            if [ -f app/build/reports/lint-results-debug.xml ]; then
+              echo '### lint issues'
+              echo '```'
+              # One line per issue: severity, id, location, message — the XML is the
+              # only place AGP lists them, so mirror it where humans will see it.
+              python3 - <<'PYEOF'
+          import re, html
+          xml = open('app/build/reports/lint-results-debug.xml').read()
+          def attr(tag, name):
+              m = re.search(r'(?:^|\s)' + name + r'="([^"]*)"', tag)
+              return m.group(1) if m else ''
+          for head, body in re.findall(r'<issue\b([^>]*?)(?:/>|>(.*?)</issue>)', xml, re.S):
+              loc = re.search(r'<location\b[^>]*?file="([^"]*)"[^>]*?line="(\d+)"', body or '')
+              where = f'{loc.group(1)}:{loc.group(2)}' if loc else '?'
+              msg = html.unescape(attr(head, 'message'))[:300]
+              print(f'{attr(head, "severity")}: {attr(head, "id")} at {where} — {msg}')
+          PYEOF
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report lint findings as a commit comment
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ ! -f app/build/reports/lint-results-debug.xml ]; then
+            echo "no lint report produced" > /tmp/lint-comment.md
+          else
+            {
+              echo '### android lint (minSdk 28 gate)'
+              echo '```'
+              python3 - <<'PYEOF'
+          import re, html
+          xml = open('app/build/reports/lint-results-debug.xml').read()
+          def attr(tag, name):
+              m = re.search(r'(?:^|\s)' + name + r'="([^"]*)"', tag)
+              return m.group(1) if m else ''
+          errs = warns = 0
+          lines = []
+          for head, body in re.findall(r'<issue\b([^>]*?)(?:/>|>(.*?)</issue>)', xml, re.S):
+              sev = attr(head, 'severity')
+              if sev == 'Error': errs += 1
+              if sev == 'Warning': warns += 1
+              loc = re.search(r'<location\b[^>]*?file="([^"]*)"[^>]*?line="(\d+)"', body or '')
+              where = f'{loc.group(1)}:{loc.group(2)}' if loc else '?'
+              msg = html.unescape(attr(head, 'message'))[:300]
+              lines.append(f'{sev}: {attr(head, "id")} at {where} — {msg}')
+          print(f'{errs} errors, {warns} warnings')
+          for ln in lines[:80]:
+              print(ln)
+          PYEOF
+              echo '```'
+            } > /tmp/lint-comment.md
+          fi
+          jq -Rs '{body: .}' /tmp/lint-comment.md > /tmp/lint-comment.json
+          gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
+            --input /tmp/lint-comment.json > /dev/null || true
+
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-report
+          path: |
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.xml
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Build debug APK
         run: |
           set -o pipefail
@@ -69,6 +157,84 @@ jobs:
           # Every build gets a higher versionCode so it can update the previous one.
           ./gradlew :app:assembleDebug -PversionCode=${{ github.run_number }} \
             --no-daemon 2>&1 | tee /tmp/build.log
+
+      - name: APK Android-9 compatibility audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The Android 9 installer said "Check the APK" while an Android 16 phone
+          # took the same file. This step fingerprints the shipped APK — integrity,
+          # signature schemes, dex format, sdk versions, testOnly — so that failure
+          # mode is diagnosable from the commit comment alone, and so a corrupt or
+          # structurally wrong artifact can never reach the release.
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
+          BT=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -n1)
+          {
+            echo '### APK Android-9 compatibility audit'
+            echo
+            echo "- file: \`$APK\`"
+            echo "- bytes: $(stat -c%s "$APK")"
+            echo "- sha256: \`$(sha256sum "$APK" | cut -d' ' -f1)\`"
+            echo
+            echo '**zip integrity** — a truncated or re-compressed transfer is the usual cause of "Check the APK" / "problem parsing the package":'
+            if unzip -t "$APK" > /tmp/ziptest.log 2>&1; then
+              echo '- OK'
+            else
+              echo '- **FAILED**'
+              tail -n 5 /tmp/ziptest.log
+              exit 1
+            fi
+            echo
+            echo '**signature schemes** (a phone that has an older, differently-signed copy refuses the update — uninstall first):'
+            if "$BT/apksigner" verify -v "$APK" > /tmp/sig.log 2>&1; then
+              grep -E "Verifies|Verified using|Number of signatures" /tmp/sig.log || cat /tmp/sig.log
+            else
+              echo '- **verify FAILED**'
+              cat /tmp/sig.log
+              exit 1
+            fi
+            echo
+            echo '**v1 JAR signature — the check OEM installers actually make:**'
+            echo '(`apksigner verify` above does not evaluate v1 at minSdk 28; forcing'
+            echo 'min-sdk 23 makes it check, and a missing JAR signature fails here.)'
+            if "$BT/apksigner" verify -v --min-sdk-version 23 "$APK" > /tmp/sig23.log 2>&1; then
+              grep -E "Verified using v1" /tmp/sig23.log || true
+              echo '- v1 present ✓'
+            else
+              echo '- **v1 MISSING — OEM package installers (vivo, HONOR, OnePlus, Fire OS) reject v2-only APKs with a parse/invalid-package error while Pixels install them fine. This must be fixed before release.**'
+              cat /tmp/sig23.log
+              exit 1
+            fi
+            echo
+            echo '**signature files in the APK (ground truth for v1):**'
+            unzip -Z1 "$APK" | grep -E '^META-INF/[^/]+\.(SF|RSA|DSA|EC)$' || echo '- (none)'
+            echo
+            echo '**dex format** (035 = Android 5+; 039+ needs Android 10+):'
+            for e in $(unzip -Z1 "$APK" | grep -E '^classes[0-9]*\.dex$'); do
+              printf -- '- %s: %s\n' "$e" "$(unzip -p "$APK" "$e" | head -c 8 | tr -c '[:print:]' '.')"
+            done
+            echo
+            echo '**badging:**'
+            "$BT/aapt2" dump badging "$APK" | grep -E "^(package|sdkVersion|targetSdkVersion|application:)" || true
+            echo
+            echo '**manifest — testOnly (blocks non-adb install), sdk versions, service types:**'
+            APKANALYZER=$(find "$ANDROID_SDK_ROOT/cmdline-tools" -name apkanalyzer -type f 2>/dev/null | head -n1 || true)
+            if [ -n "$APKANALYZER" ]; then
+              "$APKANALYZER" manifest print "$APK" 2>/dev/null | grep -E "testOnly|minSdkVersion|targetSdkVersion|foregroundServiceType" || echo '- (none of testOnly/minSdk/targetSdk/service-type found as explicit attributes)'
+            else
+              echo '- apkanalyzer unavailable; badging above carries the sdk versions'
+            fi
+          } > /tmp/apk-audit.md
+          cat /tmp/apk-audit.md
+          {
+            echo
+            echo '---'
+            cat /tmp/apk-audit.md
+          } >> "$GITHUB_STEP_SUMMARY"
+          jq -Rs '{body: .}' /tmp/apk-audit.md > /tmp/apk-audit.json
+          gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
+            --input /tmp/apk-audit.json > /dev/null || true
 
       - name: Publish build log to job summary
         if: always()

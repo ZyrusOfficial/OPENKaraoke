@@ -1,0 +1,14 @@
+{
+  "name": "openkaraoke-catalog-server",
+  "private": true,
+  "description": "Upload, index, and serve karaoke files on Cloudflare R2 (free tier)",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "upload": "bash upload.sh"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261214.1",
+    "wrangler": "^4.173.1"
+  }
+}

@@ -1,5 +1,7 @@
 package com.openkaraoke.network
 
+import android.content.Context
+import android.net.wifi.WifiManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,8 +29,10 @@ import java.net.SocketException
  * manual entry they had before.
  *
  * Failure handling, because UDP broadcast is the least reliable thing in this codebase:
- *  - a socket that cannot bind (some devices refuse broadcast sockets without a multicast
- *    lock) stops the loop instead of spinning;
+ *  - a socket that cannot bind stops the loop instead of spinning;
+ *  - a [WifiManager.MulticastLock] is held while announcing or listening: without it,
+ *    many devices — Android 9 OEM builds in particular — filter broadcast packets in
+ *    the Wi-Fi chipset's power-save path and discovery receives nothing at all;
  *  - the beacon is sent to the /24 broadcast address *and* `255.255.255.255`, because
  *    networks with a non-/24 mask drop the former and others drop the latter;
  *  - listening uses `soTimeout` so the loop can be cancelled promptly;
@@ -43,9 +47,50 @@ class RoomDiscovery {
     private var listenJob: Job? = null
     private var socket: DatagramSocket? = null
 
+    /**
+     * Held while announcing or listening. Not reference-counted: the lock is idempotent
+     * to acquire and is only released when *both* jobs are gone, so a host that stops
+     * listening (or a guest that stops announcing) cannot drop the other direction's
+     * reception.
+     */
+    private var multicastLock: WifiManager.MulticastLock? = null
+
     private val _rooms = MutableStateFlow<List<DiscoveryPacket.Announcement>>(emptyList())
     /** Rooms heard from, freshest first. Empty while nothing is listening. */
     val rooms: StateFlow<List<DiscoveryPacket.Announcement>> = _rooms.asStateFlow()
+
+    /**
+     * Makes the Wi-Fi chipset accept broadcast/multicast packets.
+     *
+     * Android's Wi-Fi power-save drops broadcast traffic unless a lock is held — on
+     * some OEM builds (notably Android 9 era) it is dropped even with the screen on.
+     * Failure here is non-fatal: discovery degrades to exactly what the app had before
+     * discovery existed, the manual address entry.
+     */
+    private fun holdMulticast(context: Context) {
+        if (multicastLock?.isHeld == true) return
+        try {
+            val wm = context.applicationContext
+                .getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            multicastLock = wm.createMulticastLock("OpenKaraoke::Discovery").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {
+            // Missing permission or no Wi-Fi: manual entry remains the fallback.
+        }
+    }
+
+    /** Releases the lock once neither announcing nor listening needs it any more. */
+    private fun releaseMulticastWhenIdle() {
+        if (listenJob?.isActive == true || broadcastJob?.isActive == true) return
+        try {
+            if (multicastLock?.isHeld == true) multicastLock?.release()
+        } catch (_: Exception) {
+            // A double release on a dying process is not worth crashing over.
+        }
+        multicastLock = null
+    }
 
     private val heard = LinkedHashMap<String, DiscoveryPacket.Announcement>()
 
@@ -78,8 +123,10 @@ class RoomDiscovery {
         port: Int,
         tokenFingerprint: String,
         localIp: String?,
+        context: Context,
     ) {
         stopAnnouncing()
+        holdMulticast(context)
         broadcastJob = scope.launch {
             val payload = DiscoveryPacket.encode(roomId, hostName, port, tokenFingerprint)
             val bytes = payload.toByteArray(Charsets.UTF_8)
@@ -117,12 +164,14 @@ class RoomDiscovery {
     fun stopAnnouncing() {
         broadcastJob?.cancel()
         broadcastJob = null
+        releaseMulticastWhenIdle()
     }
 
     /** Starts listening for room beacons. Safe to call repeatedly. */
-    fun startListening() {
+    fun startListening(context: Context) {
         if (isListening) return
         if (!job.isActive) job = SupervisorJob()
+        holdMulticast(context)
         listenJob = scope.launch {
             val sock = try {
                 DatagramSocket(null).apply {
@@ -181,6 +230,7 @@ class RoomDiscovery {
         listenError = null
         synchronized(heardLock) { heard.clear() }
         _rooms.value = emptyList()
+        releaseMulticastWhenIdle()
     }
 
     fun stop() {

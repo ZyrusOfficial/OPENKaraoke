@@ -488,7 +488,7 @@ class MainActivity : ComponentActivity() {
                     if (appMode == AppMode.LOBBY && !needsPinOnboarding) {
                         val ip = HostServer.getHostIpAddress(activity)
                         if (ip != null) localIpAddress = ip
-                        discovery.startListening()
+                        discovery.startListening(activity)
                     } else {
                         discovery.stopListening()
                     }
@@ -870,7 +870,8 @@ class MainActivity : ComponentActivity() {
             hostName = roomManager.state.value.hostName,
             port = boundHostPort,
             tokenFingerprint = roomTokenFingerprint(),
-            localIp = ip
+            localIp = ip,
+            context = this
         )
 
         showHostControlsSheet = false
