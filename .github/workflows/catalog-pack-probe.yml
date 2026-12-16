@@ -135,7 +135,7 @@ try:
     print(json.dumps(out))
 except Exception as e:
     print('ERR', repr(e))
-PYK
+          PYK
           } > /tmp/report.txt || true
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
 
