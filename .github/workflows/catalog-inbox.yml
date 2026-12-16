@@ -31,17 +31,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          shopt -s nullglob dotglob
           mkdir -p /tmp/ingest
-          for f in inbox/*; do
-            base=$(basename "$f")
-            case "$base" in
-              .|..) continue ;;
-              .*) echo "marker $base — rebuild only, not uploaded" ;;
-              *) cp "$f" /tmp/ingest/ ;;
-            esac
-          done
-          shopt -u dotglob
+          if [ -d inbox ]; then
+            while IFS= read -r -d '' f; do
+              base=$(basename "$f")
+              case "$base" in
+                .*) echo "marker $base — rebuild only, not uploaded" ;;
+                *) cp "$f" /tmp/ingest/ ;;
+              esac
+            done < <(find inbox -type f -print0)
+          fi
+          # self-heal: recreate the storage release if it was ever deleted
+          if ! gh release view catalog >/dev/null 2>&1; then
+            gh release create catalog --target "$GITHUB_SHA" --title "Karaoke catalog" \
+              --notes "Song storage for OPENKaraoke. Assets are named \`Artist - Title.ext\`; the index is index.json."
+          fi
           uploads=(/tmp/ingest/*)
           if [ ${#uploads[@]} -gt 0 ] && [ -e "${uploads[0]}" ]; then
             # --clobber makes re-pushing the same file an update, not a failure.
@@ -64,4 +68,4 @@ jobs:
       - name: Remove the inbox branch
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/catalog-inbox"
+        run: gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/catalog-inbox" || echo "branch already deleted by a concurrent run"
