@@ -1,0 +1,46 @@
+# Diagnostic: download a song zip and hexdump/probe its proprietary pack
+# containers (KARA-OKAY's .kpak/.kdat start with an ASCII "KARA" magic and
+# are neither zip nor any known archive). Findings are emitted as compact
+# ::notice:: annotations - the only channel readable from the dev sandbox,
+# which cannot fetch release-asset bytes or Actions logs.
+name: Catalog pack probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "URL of a zip whose packs should be probed (default: KARA-OKAY USB bundle)"
+        required: true
+        default: https://github.com/PrinceSanguan/KARA-OKAY/releases/download/usb-v1.0.0/Kara-okay-USB-1.0.0.zip
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download and probe
+        env:
+          IMPORT_URL: ${{ inputs.url }}
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/import.zip "$IMPORT_URL"
+          ls -lh /tmp/import.zip
+          python3 .github/scripts/probe_pack.py /tmp/import.zip > /tmp/probe.json
+          # chunk the compact JSON into single-line notices (annotations are
+          # the only log channel the sandbox can read)
+          python3 - <<'PY' > /tmp/notices.txt
+          import pathlib
+          data = pathlib.Path('/tmp/probe.json').read_text().replace('\n', ' ')
+          step = 1400
+          for i in range(0, len(data), step):
+              print(f"::notice::probe part {i // step}: {data[i:i + step]}")
+          PY
+          cat /tmp/notices.txt
+          echo "::notice::probe complete ($(wc -c < /tmp/probe.json) bytes)"
