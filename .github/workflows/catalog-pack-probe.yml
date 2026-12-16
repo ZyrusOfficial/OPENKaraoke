@@ -91,24 +91,19 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== kotlin: nativeUsbXor call sites + KPAK reader ==="
-            grep -rn "nativeUsbXor" /tmp/jadx-out --include=*.java -l | head -10
-            for f in $(grep -rn "nativeUsbXor" /tmp/jadx-out --include=*.java -l | head -4); do
-              echo "=== FILE $f ==="
-              grep -n "nativeUsbXor" "$f" | head -6
-              for n in $(grep -n "nativeUsbXor" "$f" | head -3 | cut -d: -f1); do
-                a=$((n-18)); b=$((n+14)); [ $a -lt 1 ] && a=1
-                echo "--- ctx $n ---"
-                sed -n "${a},${b}p" "$f"
-              done
+            echo "=== UsbFormat Xor + UsbPack nonce/pos ==="
+            for f in /tmp/jadx-out/sources/okay/kara/usb/UsbFormat.java /tmp/jadx-out/sources/okay/kara/usb/UsbPack.java /tmp/jadx-out/sources/okay/kara/usb/UsbEdition.java; do
+              echo "=== FILE $(basename $f) ==="
+              grep -n "xor\|nonce\|Xor\|readLong\|0xed\|payload" "$f" | grep -v "Metadata" | head -24
             done
-            echo "=== KPAK string refs ==="
-            grep -rn '"KPAK"' /tmp/jadx-out --include=*.java | head -5
           } > /tmp/summary.txt || true
 
           {
             cat /tmp/summary.txt
-            echo "=== done ==="
+            echo "=== UsbFormat Xor iface body ==="
+            sed -n '1,40p' /tmp/jadx-out/sources/okay/kara/usb/UsbFormat.java 2>/dev/null | grep -v Metadata
+            echo "=== UsbPack readEntry-ish ==="
+            grep -n "entry\|Entry" /tmp/jadx-out/sources/okay/kara/usb/UsbPack.java 2>/dev/null | head -20
           } > /tmp/report.txt || true
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
 
