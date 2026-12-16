@@ -92,6 +92,9 @@ jobs:
 
           {
             echo "=== full decrypt ==="
+            curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/kz.zip \
+              "https://github.com/PrinceSanguan/KARA-OKAY/releases/download/usb-v1.0.0/Kara-okay-USB-1.0.0.zip" \
+              || echo "kz curl failed"
             ls -la /tmp/kz.zip /tmp/app.apk 2>&1 | head -4
             python3 - <<'PYD' 2>&1
           import struct, zipfile, traceback
