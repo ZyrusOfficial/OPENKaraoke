@@ -90,9 +90,10 @@ jobs:
             Write-Host '::notice::E2E phase: run 2 done'
 
             $phase = 'assert commit'
-            $log = git -C $work log -1 --name-only --pretty=format:%s
+            $raw = git -C $work log -1 --name-only --pretty=format:%s
             if ($LASTEXITCODE -ne 0) { throw "git log failed (exit $LASTEXITCODE)" }
-            Write-Host ('::notice::commit log: ' + (($log -replace "`r?`n", ' | ')))
+            $log = ($raw -join "`n")   # native stdout arrives as an array of lines
+            Write-Host ('::notice::commit log: ' + ($log -replace "`r?`n", ' | '))
             if ($log -notmatch 'Upload 1 file') { throw "commit message unexpected: $log" }
             if ($log -notmatch 'AC Test - Song\.mp3') { throw "commit does not contain the test song: $log" }
             Write-Host 'E2E OK'
