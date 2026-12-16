@@ -150,17 +150,25 @@ https://<host>/catalog/files/<id>.mp3  ← the media, fetched only when the host
   1. **The host's own files** (phase 1 — no server at all): local MP3/karaoke-video in
      the host app's library, same play-and-broadcast mechanism. This is the KARA-OKAY
      "Your own songs" behaviour and needs no hosting.
-  2. **A server the operator controls** (phase 2): the indexed layout above. **Decided
-     2026-12-13: Cloudflare R2 + a Worker**, implemented in [`server/`](../server/)
-     (deploy guide in its README). R2's free tier is 10 GB storage, 1M writes +
-     10M reads/month, and egress — downloads — is $0 always. Uploads need no
-     accounts ever: one shared key, set once, then drag-and-drop in the browser or
-     `upload.sh` from a script. Only content the operator has the right to host
-     belongs here — KARA-OKAY's catalog is *their* curated asset and most karaoke
-     arrangements are copyrighted works; re-hosting it publicly is a takedown/legal
-     risk, not a technical one. The infrastructure is content-neutral: it serves
-     whatever the operator legitimately has (their own recordings, licensed/free
-     karaoke files, converted MIDIs they may redistribute).
+  2. **A server the operator controls** (phase 2): the indexed layout above.
+     **Decided 2026-12-13, revised same day: GitHub itself hosts the catalog** —
+     songs are assets of the [`catalog` release](https://github.com/ZyrusOfficial/OPENKaraoke/releases/tag/catalog),
+     `index.json` is rebuilt by `.github/scripts/build_catalog_index.py` (Actions
+     workflow `catalog-index.yml` for the one-click rebuild, `catalog-inbox.yml`
+     for agent uploads via an inbox branch), and the app fetches both from
+     GitHub's public, anonymous download URLs. No new accounts, no cards, no
+     servers: the operator drags files onto the release page while logged into
+     GitHub. Limits: 2 GB per file and GitHub's "don't use us as unlimited file
+     storage" guideline — if the catalog outgrows that, the Cloudflare R2 +
+     Worker implementation in [`server/`](../server/) (10 GB free, egress $0
+     always, deploy guide in its README) is the drop-in upgrade: same index
+     shape, same entry fields. Only content the operator has the right to host
+     belongs in either — KARA-OKAY's catalog is *their* curated asset and most
+     karaoke arrangements are copyrighted works; re-hosting publicly is a
+     takedown/legal risk, not a technical one. The infrastructure is
+     content-neutral: it serves whatever the operator legitimately has (their
+     own recordings, licensed/free karaoke files, converted MIDIs they may
+     redistribute).
 * **Format note:** MP3/karaoke-video play with `MediaPlayer` on API 28 today. MIDI/KAR
   needs a synth (FluidSynth class of dependency) — phase 2 at the earliest; converting
   MIDIs to MP3 offline sidesteps it.

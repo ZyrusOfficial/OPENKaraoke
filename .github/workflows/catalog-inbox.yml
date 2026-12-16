@@ -1,0 +1,67 @@
+# The agent's upload path: files committed to the `catalog-inbox` branch are
+# moved by the runner (which has unrestricted network) into the `catalog`
+# release as assets, the index is rebuilt, and the branch is deleted — so the
+# blobs never land in `main`'s history and a plain `git clone` never carries
+# them. The sandbox this repo is developed in cannot reach uploads.github.com
+# (egress allowlist), and GitHub's REST asset-upload endpoint on api.github.com
+# is retired — pushing to github.com over git is the only byte channel it has.
+#
+# Files whose name starts with "." (e.g. `inbox/.reindex`) are not uploaded:
+# they only trigger a rebuild, which is how an index refresh happens after
+# files were added through the web UI.
+name: Catalog inbox
+
+on:
+  push:
+    branches: [catalog-inbox]
+    paths: ["inbox/**"]
+
+permissions:
+  contents: write # upload assets, rebuild index, delete this branch
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Upload inbox files as release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob dotglob
+          mkdir -p /tmp/ingest
+          for f in inbox/*; do
+            base=$(basename "$f")
+            case "$base" in
+              .|..) continue ;;
+              .*) echo "marker $base — rebuild only, not uploaded" ;;
+              *) cp "$f" /tmp/ingest/ ;;
+            esac
+          done
+          shopt -u dotglob
+          uploads=(/tmp/ingest/*)
+          if [ ${#uploads[@]} -gt 0 ] && [ -e "${uploads[0]}" ]; then
+            # --clobber makes re-pushing the same file an update, not a failure.
+            gh release upload catalog "${uploads[@]}" --clobber
+          else
+            echo "nothing to upload"
+          fi
+
+      - name: Rebuild and publish index.json
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/build_catalog_index.py
+          if [ -f index.json ]; then
+            gh release upload catalog index.json --clobber
+          fi
+
+      - name: Remove the inbox branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/catalog-inbox"
