@@ -91,19 +91,128 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== UsbFormat Xor + UsbPack nonce/pos ==="
-            for f in /tmp/jadx-out/sources/okay/kara/usb/UsbFormat.java /tmp/jadx-out/sources/okay/kara/usb/UsbPack.java /tmp/jadx-out/sources/okay/kara/usb/UsbEdition.java; do
-              echo "=== FILE $(basename $f) ==="
-              grep -n "xor\|nonce\|Xor\|readLong\|0xed\|payload" "$f" | grep -v "Metadata" | head -24
-            done
+            echo "=== entry payload variant tests (MThd oracle) ==="
+            curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/kz.zip \
+              "https://github.com/PrinceSanguan/KARA-OKAY/releases/download/usb-v1.0.0/Kara-okay-USB-1.0.0.zip" \
+              || echo "kz curl failed"
+            python3 - <<'PYD' 2>&1
+          import struct, zipfile, traceback
+          try:
+              M32 = 0xFFFFFFFF
+              KEY = bytes.fromhex('cb66f8dba48a131556bc26b5c90cc589960923121195e6bc81e1ee3802178a0e')
+              MTHD = bytes.fromhex('4d546864')
+
+              def rotl(x, n): return ((x << n) | (x >> (32 - n))) & M32
+              def qr(s, a, b, c, d):
+                  s[a] = (s[a] + s[b]) & M32; s[d] ^= s[a]; s[d] = rotl(s[d], 16)
+                  s[c] = (s[c] + s[d]) & M32; s[b] ^= s[c]; s[b] = rotl(s[b], 12)
+                  s[a] = (s[a] + s[b]) & M32; s[d] ^= s[a]; s[d] = rotl(s[d], 8)
+                  s[c] = (s[c] + s[d]) & M32; s[b] ^= s[c]; s[b] = rotl(s[b], 7)
+              def ks_block(key, counter, nonce):
+                  st = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]
+                  st += list(struct.unpack('<8I', key))
+                  st += [counter & M32, (counter >> 32) & M32]
+                  st += [nonce & M32, (nonce >> 32) & M32]
+                  w = st[:]
+                  for _ in range(10):
+                      qr(w,0,4,8,12); qr(w,1,5,9,13); qr(w,2,6,10,14); qr(w,3,7,11,15)
+                      qr(w,0,5,10,15); qr(w,1,6,11,12); qr(w,2,7,8,13); qr(w,3,4,9,14)
+                  return struct.pack('<16I', *[(w[i]+st[i]) & M32 for i in range(16)])
+              def xor_at(data, pos, nonce, n=8):
+                  out = bytearray(n)
+                  got = 0
+                  p0 = pos
+                  while got < n:
+                      c = (p0) >> 6
+                      off = (p0) & 63
+                      k = ks_block(KEY, c, nonce)
+                      m = min(64 - off, n - got)
+                      for i in range(m):
+                          out[got + i] = data[p0 + i] ^ k[off + i]
+                      p0 += m
+                      got += m
+                  return bytes(out)
+
+              def decrypt(blob):
+                  nonce = struct.unpack_from('<Q', blob, 8)[0]
+                  plen = struct.unpack_from('<Q', blob, 16)[0]
+                  ct = blob[32:32+plen]
+                  out = bytearray(plen)
+                  pos = 0
+                  while pos < plen:
+                      ks = ks_block(KEY, pos >> 6, nonce)
+                      off = pos & 63
+                      n = min(64 - off, plen - pos)
+                      for i in range(n):
+                          out[pos + i] = ct[pos + i] ^ ks[off + i]
+                      pos += n
+                  return bytes(out)
+
+              z = zipfile.ZipFile('/tmp/kz.zip')
+              names = z.namelist()
+              kpa = sorted([n for n in names if n.endswith('.kpak')], key=lambda n: z.getinfo(n).file_size)[0]
+              raw = z.read(kpa)
+              N1 = struct.unpack_from('<Q', raw, 8)[0]
+              print('file nonce N1', hex(N1), 'magic', raw[:8])
+              plain = decrypt(raw)
+              # entry0
+              ln = struct.unpack_from('<H', plain, 16)[0]
+              path0 = plain[18:18+ln].decode()
+              off, z2, ln0, crc0 = struct.unpack_from('<IIII', plain, 18+ln)
+              print('entry0', path0, 'off', off, 'len', ln0, 'crc', crc0)
+              p0 = plain[off:off+ln0]
+              r0 = raw[32+off:32+off+ln0]
+              print('plain head', p0[:8].hex(), 'raw head', r0[:8].hex())
+
+              tests = []
+              # T1: plain double-xor with N1 at pos=off
+              t1 = xor_at(p0, off, N1, 4)
+              tests.append(('plain^ks(N1,off)', t1))
+              # T2: raw^ks(N1,off)
+              t2 = xor_at(r0, off, N1, 4)
+              tests.append(('raw^ks(N1,off)', t2))
+              # T3: second KARAUSB1 header in raw?
+              hits = []
+              i = raw.find(b'KARAUSB1', 8)
+              while i >= 0 and len(hits) < 6:
+                  hits.append(i)
+                  i = raw.find(b'KARAUSB1', i + 1)
+              print('KARAUSB1 hits in raw:', hits)
+              for h in hits:
+                  N2 = struct.unpack_from('<Q', raw, h + 8)[0]
+                  # variant: data at h+32 + (off - table_end?) ; try offsets off and off-table
+                  for adj, tag in ((off, 'off'), (off - 6897, 'off-tbl'), (off - h, 'off-h')):
+                      if adj < 0: continue
+                      pos = h + 32 + adj
+                      if pos + 4 > len(raw): continue
+                      t = xor_at(raw, pos, N2, 4)
+                      tests.append((f'KARAUSB1@{h} N2={N2:x} raw[{tag}]^ks(N2,{adj})', t))
+              # T4: nonce = crc field
+              t4 = xor_at(p0, off, crc0, 4)
+              tests.append(('plain^ks(crc,off)', t4))
+              t4b = xor_at(r0, off, crc0, 4)
+              tests.append(('raw^ks(crc,off)', t4b))
+              # T5: payload's own first 8 bytes = nonce, xor rest at pos0 / pos=off
+              n_a = struct.unpack_from('<Q', p0, 0)[0]
+              t5 = xor_at(p0, 8, n_a, 4)
+              tests.append((f'plain[8:]^ks(payloadnonce={n_a:x},8)', t5))
+              t5b = xor_at(p0, off + 8, n_a, 4)
+              tests.append(('plain[8:]^ks(payloadnonce,off+8)', t5b))
+              # T6: payload nonce at [0:8], data from [16:] pos0
+              t6 = xor_at(p0, 16, n_a, 4)
+              tests.append(('plain[16:]^ks(payloadnonce,16)', t6))
+
+              for tag, val in tests:
+                  mark = '  <== MThd!' if val == MTHD else ''
+                  print(f'{tag}: {val.hex()}{mark}')
+          except Exception:
+              traceback.print_exc()
+          PYD
           } > /tmp/summary.txt || true
 
           {
             cat /tmp/summary.txt
-            echo "=== UsbFormat Xor iface body ==="
-            sed -n '1,40p' /tmp/jadx-out/sources/okay/kara/usb/UsbFormat.java 2>/dev/null | grep -v Metadata
-            echo "=== UsbPack readEntry-ish ==="
-            grep -n "entry\|Entry" /tmp/jadx-out/sources/okay/kara/usb/UsbPack.java 2>/dev/null | head -20
+            echo "=== done ==="
           } > /tmp/report.txt || true
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
 
