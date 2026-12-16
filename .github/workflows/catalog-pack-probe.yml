@@ -91,7 +91,11 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== entry payload variant tests (MThd oracle) ==="
+            echo "=== readPlain body + corrected MThd matrix ==="
+            echo "--- UsbFormat.readPlain (259-275) ---"
+            sed -n '259,275p' /tmp/jadx-out/sources/okay/kara/usb/UsbFormat.java 2>/dev/null
+            echo "--- UsbPack index parse (140,200) ---"
+            sed -n '140,200p' /tmp/jadx-out/sources/okay/kara/usb/UsbPack.java 2>/dev/null | grep -v Metadata | head -50
             curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/kz.zip \
               "https://github.com/PrinceSanguan/KARA-OKAY/releases/download/usb-v1.0.0/Kara-okay-USB-1.0.0.zip" \
               || echo "kz curl failed"
@@ -118,19 +122,12 @@ jobs:
                       qr(w,0,4,8,12); qr(w,1,5,9,13); qr(w,2,6,10,14); qr(w,3,7,11,15)
                       qr(w,0,5,10,15); qr(w,1,6,11,12); qr(w,2,7,8,13); qr(w,3,4,9,14)
                   return struct.pack('<16I', *[(w[i]+st[i]) & M32 for i in range(16)])
-              def xor_at(data, pos, nonce, n=8):
+              def xor_range(buf, buf_off, stream_pos, nonce, n):
                   out = bytearray(n)
-                  got = 0
-                  p0 = pos
-                  while got < n:
-                      c = (p0) >> 6
-                      off = (p0) & 63
-                      k = ks_block(KEY, c, nonce)
-                      m = min(64 - off, n - got)
-                      for i in range(m):
-                          out[got + i] = data[p0 + i] ^ k[off + i]
-                      p0 += m
-                      got += m
+                  for i in range(n):
+                      p = stream_pos + i
+                      k = ks_block(KEY, p >> 6, nonce)[p & 63]
+                      out[i] = buf[buf_off + i] ^ k
                   return bytes(out)
 
               def decrypt(blob):
@@ -153,55 +150,31 @@ jobs:
               kpa = sorted([n for n in names if n.endswith('.kpak')], key=lambda n: z.getinfo(n).file_size)[0]
               raw = z.read(kpa)
               N1 = struct.unpack_from('<Q', raw, 8)[0]
-              print('file nonce N1', hex(N1), 'magic', raw[:8])
               plain = decrypt(raw)
-              # entry0
               ln = struct.unpack_from('<H', plain, 16)[0]
-              path0 = plain[18:18+ln].decode()
-              off, z2, ln0, crc0 = struct.unpack_from('<IIII', plain, 18+ln)
-              print('entry0', path0, 'off', off, 'len', ln0, 'crc', crc0)
-              p0 = plain[off:off+ln0]
-              r0 = raw[32+off:32+off+ln0]
-              print('plain head', p0[:8].hex(), 'raw head', r0[:8].hex())
+              off, z2, ln0, crc0 = struct.unpack_from('<IIII', plain, 18 + ln)
+              p0 = plain[off:off + ln0]
+              r0 = raw[off:off + ln0]
+              r32 = raw[32 + off:32 + off + ln0]
+              pn = struct.unpack_from('<Q', p0, 0)[0]
+              print('entry off', off, 'len', ln0, 'crc', crc0, 'N1', hex(N1), 'pn', hex(pn))
 
-              tests = []
-              # T1: plain double-xor with N1 at pos=off
-              t1 = xor_at(p0, off, N1, 4)
-              tests.append(('plain^ks(N1,off)', t1))
-              # T2: raw^ks(N1,off)
-              t2 = xor_at(r0, off, N1, 4)
-              tests.append(('raw^ks(N1,off)', t2))
-              # T3: second KARAUSB1 header in raw?
-              hits = []
-              i = raw.find(b'KARAUSB1', 8)
-              while i >= 0 and len(hits) < 6:
-                  hits.append(i)
-                  i = raw.find(b'KARAUSB1', i + 1)
-              print('KARAUSB1 hits in raw:', hits)
-              for h in hits:
-                  N2 = struct.unpack_from('<Q', raw, h + 8)[0]
-                  # variant: data at h+32 + (off - table_end?) ; try offsets off and off-table
-                  for adj, tag in ((off, 'off'), (off - 6897, 'off-tbl'), (off - h, 'off-h')):
-                      if adj < 0: continue
-                      pos = h + 32 + adj
-                      if pos + 4 > len(raw): continue
-                      t = xor_at(raw, pos, N2, 4)
-                      tests.append((f'KARAUSB1@{h} N2={N2:x} raw[{tag}]^ks(N2,{adj})', t))
-              # T4: nonce = crc field
-              t4 = xor_at(p0, off, crc0, 4)
-              tests.append(('plain^ks(crc,off)', t4))
-              t4b = xor_at(r0, off, crc0, 4)
-              tests.append(('raw^ks(crc,off)', t4b))
-              # T5: payload's own first 8 bytes = nonce, xor rest at pos0 / pos=off
-              n_a = struct.unpack_from('<Q', p0, 0)[0]
-              t5 = xor_at(p0, 8, n_a, 4)
-              tests.append((f'plain[8:]^ks(payloadnonce={n_a:x},8)', t5))
-              t5b = xor_at(p0, off + 8, n_a, 4)
-              tests.append(('plain[8:]^ks(payloadnonce,off+8)', t5b))
-              # T6: payload nonce at [0:8], data from [16:] pos0
-              t6 = xor_at(p0, 16, n_a, 4)
-              tests.append(('plain[16:]^ks(payloadnonce,16)', t6))
-
+              tests = [
+                  ('plain^ks(N1, stream=off)      ', xor_range(p0, 0, off, N1, 4)),
+                  ('plain^ks(N1, stream=off+32)   ', xor_range(p0, 0, off + 32, N1, 4)),
+                  ('plain^ks(N1, stream=i)        ', xor_range(p0, 0, 0, N1, 4)),
+                  ('raw[off:]^ks(N1, stream=off)  ', xor_range(r0, 0, off, N1, 4)),
+                  ('raw[off:]^ks(N1, stream=off-32)', xor_range(r0, 0, off - 32, N1, 4)),
+                  ('plain^ks(crc, stream=off)     ', xor_range(p0, 0, off, crc0, 4)),
+                  ('plain^ks(crc, stream=i)       ', xor_range(p0, 0, 0, crc0, 4)),
+                  ('raw[off:]^ks(crc, stream=off) ', xor_range(r0, 0, off, crc0, 4)),
+                  ('payload[8:]^ks(pn, stream=0)  ', xor_range(p0, 8, 0, pn, 4)),
+                  ('payload[8:]^ks(pn, stream=8)  ', xor_range(p0, 8, 8, pn, 4)),
+                  ('payload[8:]^ks(pn, stream=off)', xor_range(p0, 8, off, pn, 4)),
+                  ('payload[16:]^ks(pn, stream=0) ', xor_range(p0, 16, 0, pn, 4)),
+                  ('raw[32+off:]^ks(N1, stream=off)', xor_range(r32, 0, off, N1, 4)),
+                  ('raw[32+off:]^ks(pn, stream=off)', xor_range(r32, 0, off, pn, 4)),
+              ]
               for tag, val in tests:
                   mark = '  <== MThd!' if val == MTHD else ''
                   print(f'{tag}: {val.hex()}{mark}')
