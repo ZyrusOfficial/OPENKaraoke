@@ -91,87 +91,81 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== UsbPack.read decompressor + inflate tests ==="
-            echo "--- UsbPack.java 95,138 ---"
-            sed -n '95,138p' /tmp/jadx-out/sources/okay/kara/usb/UsbPack.java 2>/dev/null | grep -v Metadata
-            echo "--- deflate/Inflater/lz refs ---"
-            grep -rn "Inflater\|Deflater\|LZ4\|zlib\|gunzip\|GZIP" /tmp/jadx-out/sources/okay/kara/usb/ 2>/dev/null | grep -v Metadata | head -12
+            echo "=== full pack inventory + exact song count ==="
             curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/kz.zip \
               "https://github.com/PrinceSanguan/KARA-OKAY/releases/download/usb-v1.0.0/Kara-okay-USB-1.0.0.zip" \
               || echo "kz curl failed"
             python3 - <<'PYD' 2>&1
-          import struct, zipfile, zlib, traceback
+          import struct, zipfile, json, traceback, sys, collections
           try:
-              M32 = 0xFFFFFFFF
+              try:
+                  from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
+              except ImportError:
+                  import subprocess
+                  subprocess.run([sys.executable, '-m', 'pip', 'install', '--quiet', 'cryptography'], check=True)
+                  from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
+
               KEY = bytes.fromhex('cb66f8dba48a131556bc26b5c90cc589960923121195e6bc81e1ee3802178a0e')
 
-              def rotl(x, n): return ((x << n) | (x >> (32 - n))) & M32
-              def qr(s, a, b, c, d):
-                  s[a] = (s[a] + s[b]) & M32; s[d] ^= s[a]; s[d] = rotl(s[d], 16)
-                  s[c] = (s[c] + s[d]) & M32; s[b] ^= s[c]; s[b] = rotl(s[b], 12)
-                  s[a] = (s[a] + s[b]) & M32; s[d] ^= s[a]; s[d] = rotl(s[d], 8)
-                  s[c] = (s[c] + s[d]) & M32; s[b] ^= s[c]; s[b] = rotl(s[b], 7)
-              def ks_block(key, counter, nonce):
-                  st = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]
-                  st += list(struct.unpack('<8I', key))
-                  st += [counter & M32, (counter >> 32) & M32]
-                  st += [nonce & M32, (nonce >> 32) & M32]
-                  w = st[:]
-                  for _ in range(10):
-                      qr(w,0,4,8,12); qr(w,1,5,9,13); qr(w,2,6,10,14); qr(w,3,7,11,15)
-                      qr(w,0,5,10,15); qr(w,1,6,11,12); qr(w,2,7,8,13); qr(w,3,4,9,14)
-                  return struct.pack('<16I', *[(w[i]+st[i]) & M32 for i in range(16)])
-
-              def decrypt(blob):
-                  nonce = struct.unpack_from('<Q', blob, 8)[0]
-                  plen = struct.unpack_from('<Q', blob, 16)[0]
-                  ct = blob[32:32+plen]
-                  out = bytearray(plen)
-                  pos = 0
-                  while pos < plen:
-                      ks = ks_block(KEY, pos >> 6, nonce)
-                      off = pos & 63
-                      n = min(64 - off, plen - pos)
-                      for i in range(n):
-                          out[pos + i] = ct[pos + i] ^ ks[off + i]
-                      pos += n
-                  return bytes(out)
+              def decrypt_file(data):
+                  nonce = struct.unpack_from('<Q', data, 8)[0]
+                  plen = struct.unpack_from('<Q', data, 16)[0]
+                  iv = struct.pack('<QQ', 0, nonce)
+                  enc = Cipher(algorithms.ChaCha20(KEY, iv), mode=None).encryptor()
+                  return enc.update(data[32:32 + plen])
 
               z = zipfile.ZipFile('/tmp/kz.zip')
               names = z.namelist()
-              kpa = sorted([n for n in names if n.endswith('.kpak')], key=lambda n: z.getinfo(n).file_size)[0]
-              raw = z.read(kpa)
-              plain = decrypt(raw)
-              ln = struct.unpack_from('<H', plain, 16)[0]
-              off = struct.unpack_from('<Q', plain, 18 + ln)[0]
-              packed = struct.unpack_from('<I', plain, 18 + ln + 8)[0]
-              size = struct.unpack_from('<I', plain, 18 + ln + 12)[0]
-              payload = plain[off:off + packed]
-              print('entry off', off, 'packed', packed, 'size', size, 'head', payload[:8].hex())
-
-              # raw deflate (no header)
-              for wbits, tag in ((-15, 'raw-deflate'), (15, 'zlib'), (31, 'gzip')):
-                  try:
-                      out = zlib.decompress(payload, wbits)
-                      print(tag, 'OK len', len(out), 'head', out[:8].hex(),
-                            'ascii', ''.join(chr(c) if 32 <= c < 127 else '.' for c in out[:16]),
-                            'MATCH-SIZE' if len(out) == size else '')
-                  except Exception as e:
-                      print(tag, 'fail:', str(e)[:60])
-              # incremental raw deflate with expected output size
-              try:
-                  d = zlib.decompressobj(-15)
-                  out = d.decompress(payload, size)
-                  print('raw-deflate bounded:', len(out), out[:8].hex())
-              except Exception as e:
-                  print('raw-deflate bounded fail:', str(e)[:60])
-              # try first-byte skip variants (1-4 byte header)
-              for skip in (1, 2, 4):
-                  try:
-                      out = zlib.decompress(payload[skip:], -15)
-                      print(f'skip{skip} raw-deflate OK len', len(out), out[:4].hex())
-                  except Exception as e:
-                      print(f'skip{skip} fail:', str(e)[:40])
+              man = json.loads(decrypt_file(z.read([n for n in names if n.endswith('index.kdat')][0])))
+              song_packs = [it for it in man['items'] if it['kind'] == 'songs']
+              others = [it for it in man['items'] if it['kind'] != 'songs']
+              print('manifest: items', len(man['items']), '| song packs', len(song_packs), '| version', man.get('version'), '| built', man.get('built'))
+              for it in others:
+                  print('non-song:', it['kind'], it.get('key'), it.get('bytes'), 'bytes')
+              exts = collections.Counter()
+              cat_totals = collections.Counter()
+              total = 0
+              pack_lines = []
+              smallest = None
+              for it in song_packs:
+                  raw = z.read(it['key'])
+                  plain = decrypt_file(raw)
+                  assert plain[:4] == b'KPAK', it['key']
+                  ver, count, tbl = struct.unpack_from('<III', plain, 4)
+                  p = 16
+                  first = None
+                  for i in range(count):
+                      (n,) = struct.unpack_from('<H', plain, p)
+                      path = plain[p + 2:p + 2 + n].decode('utf-8', 'replace')
+                      if i == 0:
+                          first = path
+                      exts[path.rsplit('.', 1)[-1].lower() if '.' in path else '(none)'] += 1
+                      p += 2 + n + 16
+                  assert p == 16 + tbl, it['key']
+                  total += count
+                  cat = it.get('category', '?')
+                  cat_totals[cat] += count
+                  short = (first or '')[:46]
+                  pack_lines.append(f"{it['name']} | {cat} | {count} | {short}")
+                  if smallest is None or count < smallest[1]:
+                      smallest = (it, count)
+              print('--- PACKS: name | category | songs | first entry ---')
+              for l in pack_lines:
+                  print(l)
+              print('--- BY CATEGORY ---')
+              for c, n in cat_totals.most_common():
+                  print(f'{c}: {n}')
+              print('EXTENSIONS:', dict(exts))
+              print('TOTAL SONGS:', total)
+              it, count = smallest
+              plain = decrypt_file(z.read(it['key']))
+              ver, count, tbl = struct.unpack_from('<III', plain, 4)
+              p = 16
+              print(f'--- ALL {count} ENTRIES OF SMALLEST PACK {it["name"]} ---')
+              for i in range(count):
+                  (n,) = struct.unpack_from('<H', plain, p)
+                  print(plain[p + 2:p + 2 + n].decode('utf-8', 'replace'))
+                  p += 2 + n + 16
           except Exception:
               traceback.print_exc()
           PYD
