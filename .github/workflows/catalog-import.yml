@@ -53,6 +53,7 @@ jobs:
           python3 .github/scripts/prepare_import.py /tmp/import.zip /tmp/staged \
             --max-flat "$MAX_ASSETS" --source "$IMPORT_URL"
           echo "::notice::prepare: mode=$(jq -r .mode /tmp/staged/report.json) songs=$(jq -r .stagedCount /tmp/staged/report.json) skipped=$(jq -c .skipped /tmp/staged/report.json)"
+          echo "::notice::packs: $(jq -c .packs /tmp/staged/report.json)"
           echo "::notice::samples: $(jq -r '.samples | join(" | ")' /tmp/staged/report.json)"
           if [ "$(jq -r '.manifests | length' /tmp/staged/report.json)" -gt 0 ]; then
             echo "::notice::manifests found: $(jq -r '.manifests | join(", ")' /tmp/staged/report.json)"

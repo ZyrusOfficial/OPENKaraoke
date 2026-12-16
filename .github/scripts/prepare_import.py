@@ -9,21 +9,28 @@ needs inside STAGEDIR:
     bundles/<name>.zip           packed bundles (bundled mode)
     manifests/<name>.json|csv    root-level manifests found in the source
     catalog-layout.json          mode + categories / bundle-member map
-    report.json                  counts, extension histogram, samples
+    report.json                  counts, extension histogram, packs, samples
 
-Mode is decided by --max-flat N (the per-file-asset cap): staged <= N ->
-flat, one release asset per song (true per-song download URLs). More than
-N -> bundled: greedy packs of ~25 MB / 5000 files, one release asset per
-pack, and catalog-layout.json maps every song id to its bundle + member
+Volume mode is decided by --max-flat N (the per-file-asset cap): staged <= N
+-> flat, one release asset per song (true per-song download URLs). More
+than N -> bundled: greedy packs of ~25 MB / 5000 files, one release asset
+per pack, and catalog-layout.json maps every song id to its bundle + member
 name. This exists because GitHub's Actions token allows only ~1000 API
-requests per repository per hour: uploading tens of thousands of individual
-release assets is impossible, while a few dozen bundles is trivial.
+requests per repository per hour: tens of thousands of individual release
+assets are impossible, a few dozen bundles are not.
 
-Stdlib only. Guards against zip-slip, ignores junk (__MACOSX, dotfiles),
-strips shared roots and structural dirs (Kara-okay/Songs/...), and
-collision-renames duplicates so ids stay unique.
+KARA-OKAY's USB zip stores songs inside proprietary `.kpak` containers.
+If a pack's magic bytes say zip (PK), it is unpacked recursively and its
+contents are staged like any other folder; opaque packs are counted and
+their magic reported so the run's annotations show what happened.
+
+Stdlib only. Guards against zip-slip, ignores junk (__MACOSX, dotfiles,
+Backgrounds/), strips shared structural roots (Kara-okay/Songs/... never a
+real category dir like OPM/), collision-renames duplicates so ids stay
+unique.
 """
 import argparse
+import io
 import json
 import re
 import sys
@@ -33,17 +40,22 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 # Song-ish formats the OPENKaraoke catalog can index. Soundfonts, images,
-# lyrics sidecars and docs are intentionally not songs.
+# lyrics sidecars, docs and the bundled APK are intentionally not songs.
 SONG_EXT = {
     ".mid", ".midi", ".kar", ".mp3", ".m4a", ".ogg", ".oga",
     ".wav", ".flac", ".aac", ".mp4", ".mkv", ".webm",
 }
+# Containers that may hold more songs (probed via zip magic bytes).
+PACK_EXT = {".kpak", ".kdat", ".kdb", ".ksf", ".zip"}
 # Leading dirs that are packaging structure, not category names.
 STRUCTURAL = {"kara-okay", "karaoke", "songs"}
 JUNK_DIRS = {"__macosx"}
+# Never content: stage backgrounds.
+SKIP_DIRS = {"backgrounds"}
 MANIFEST_EXT = {".json", ".csv"}
 MAX_BUNDLE_BYTES = 25 * 1024 * 1024
 MAX_BUNDLE_FILES = 5000
+MAX_PACK_DEPTH = 3
 REPO = "ZyrusOfficial/OPENKaraoke"
 TAG = "catalog"
 DOWNLOAD = f"https://github.com/{REPO}/releases/download/{TAG}/"
@@ -83,35 +95,48 @@ def main() -> int:
         d.mkdir(parents=True, exist_ok=True)
 
     skipped = Counter()
-    members = []  # (ZipInfo, path after root/structural strip)
-    try:
-        zf = zipfile.ZipFile(args.zip_path)
-    except (zipfile.BadZipFile, OSError) as exc:
-        print(f"::error::cannot read source zip: {exc}", file=sys.stderr)
-        return 1
+    staged = {}  # flat name -> {size, category}
+    taken = set()  # lowercase flat names, for O(1) clash checks
+    manifests: list[str] = []
+    manifests_seen = set()
+    packs = {"scanned": 0, "unpacked": 0, "opaqueCount": 0, "opaque": []}
 
-    with zf:
-        # Pass 1: filter junk / unsafe names, keep alignment with paths.
+    def stage(z: zipfile.ZipFile, info: zipfile.ZipInfo, rel: PurePosixPath) -> None:
+        ext = rel.suffix.lower()
+        if ext not in SONG_EXT:
+            skipped[ext or "(no-ext)"] += 1
+            return
+        data = z.read(info)
+        category = rel.parts[-2] if len(rel.parts) > 1 else None
+        name = unique_name(rel.name, taken)
+        (files_dir / name).write_bytes(data)
+        staged[name] = {"size": len(data), "category": category}
+
+    def harvest(z: zipfile.ZipFile, depth: int) -> None:
         raw = []
-        for info in zf.infolist():
+        for info in z.infolist():
             if info.is_dir():
                 continue
             p = PurePosixPath(info.filename)
             if p.is_absolute() or ".." in p.parts:
                 skipped["unsafe-path"] += 1
                 continue
-            if any(part.startswith(".") for part in p.parts) or any(
-                part.lower() in JUNK_DIRS for part in p.parts
-            ):
+            parts_lower = {part.lower() for part in p.parts}
+            if any(part.startswith(".") for part in p.parts) or parts_lower & JUNK_DIRS:
                 skipped["junk"] += 1
                 continue
+            if parts_lower & SKIP_DIRS:
+                skipped["background-dir"] += 1
+                continue
             raw.append((info, p))
+        if not raw:
+            return
 
         # Strip a shared root only while it is packaging structure
         # (Kara-okay/, Songs/) - never eat a real category dir like OPM/.
         paths = [p for _, p in raw]
         stripping = True
-        while paths and stripping:
+        while stripping:
             stripping = False
             roots = {p.parts[0] for p in paths}
             if len(roots) == 1 and all(len(p.parts) > 1 for p in paths):
@@ -122,36 +147,67 @@ def main() -> int:
                     stripping = True
 
         # Strip leading structural dirs per file (Songs/OPM/x.mid -> OPM/x.mid).
-        stripped = []
         for info, p in raw:
             parts = list(p.parts)
             while len(parts) > 1 and parts[0].lower() in STRUCTURAL:
                 parts = parts[1:]
-            stripped.append((info, PurePosixPath(*parts)))
-        raw = stripped
+            rel = PurePosixPath(*parts)
 
-        # Pass 2: manifests, allowlist, flatten with collision renaming.
-        staged = {}  # flat name -> {size, category}
-        taken = set()  # lowercase flat names, for O(1) clash checks
-        manifests = []
-        for info, rel in raw:
             ext = rel.suffix.lower()
             if len(rel.parts) == 1 and ext in MANIFEST_EXT and info.file_size <= 5 * 1024 * 1024:
-                manifests.append(rel.name)
-                (manifests_dir / rel.name).write_bytes(zf.read(info))
+                if rel.name not in manifests_seen:
+                    manifests_seen.add(rel.name)
+                    manifests.append(rel.name)
+                    (manifests_dir / rel.name).write_bytes(z.read(info))
                 continue
-            if ext not in SONG_EXT:
-                skipped[ext or "(no-ext)"] += 1
+
+            if ext in PACK_EXT:
+                packs["scanned"] += 1
+                data = z.read(info)
+                if data[:2] == b"PK":
+                    if depth >= MAX_PACK_DEPTH:
+                        skipped["pack-too-deep"] += 1
+                        continue
+                    try:
+                        nested = zipfile.ZipFile(io.BytesIO(data))
+                    except zipfile.BadZipFile:
+                        nested = None
+                    if nested is None:
+                        skipped[f"{ext}-opaque"] += 1
+                        packs["opaqueCount"] += 1
+                        if len(packs["opaque"]) < 10:
+                            packs["opaque"].append(
+                                {"name": info.filename, "magic": data[:4].hex()}
+                            )
+                        continue
+                    with nested:
+                        harvest(nested, depth + 1)
+                    packs["unpacked"] += 1
+                else:
+                    skipped[f"{ext}-opaque"] += 1
+                    packs["opaqueCount"] += 1
+                    if len(packs["opaque"]) < 10:
+                        packs["opaque"].append(
+                            {"name": info.filename, "magic": data[:4].hex()}
+                        )
                 continue
-            category = rel.parts[-2] if len(rel.parts) > 1 else None
-            name = unique_name(rel.name, taken)
-            data = zf.read(info)
-            (files_dir / name).write_bytes(data)
-            staged[name] = {"size": len(data), "category": category}
+
+            stage(z, info, rel)
+
+    try:
+        zf = zipfile.ZipFile(args.zip_path)
+    except (zipfile.BadZipFile, OSError) as exc:
+        print(f"::error::cannot read source zip: {exc}", file=sys.stderr)
+        return 1
+    with zf:
+        harvest(zf, 0)
 
     if not staged:
         print("::error::no song files matched the allowlist", file=sys.stderr)
-        print(json.dumps({"skipped": dict(skipped)}), file=sys.stderr)
+        print(
+            json.dumps({"skipped": dict(skipped), "packs": packs}),
+            file=sys.stderr,
+        )
         return 1
 
     order = sorted(staged, key=str.lower)
@@ -185,14 +241,15 @@ def main() -> int:
             with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as bundle:
                 for fname in current_["files"]:
                     bundle.write(files_dir / fname, arcname=fname)
-            record = {
-                "name": current_["name"],
-                "url": DOWNLOAD + current_["name"],
-                "files": len(current_["files"]),
-                "bytes": path.stat().st_size,
-                "category": current_["category"],
-            }
-            bundles.append(record)
+            bundles.append(
+                {
+                    "name": current_["name"],
+                    "url": DOWNLOAD + current_["name"],
+                    "files": len(current_["files"]),
+                    "bytes": path.stat().st_size,
+                    "category": current_["category"],
+                }
+            )
             for fname in current_["files"]:
                 entry = {"bundle": current_["name"], "size": staged[fname]["size"]}
                 if staged[fname]["category"]:
@@ -236,6 +293,7 @@ def main() -> int:
         "stagedCount": len(staged),
         "stagedBytes": sum(v["size"] for v in staged.values()),
         "manifests": sorted(manifests),
+        "packs": packs,
         "skipped": dict(sorted(skipped.items())),
         "samples": order[:10],
         "staged": order,
@@ -245,7 +303,8 @@ def main() -> int:
     (out / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     print(
         f"prepared {len(staged)} song(s) in {mode} mode "
-        f"({len(bundles)} bundle(s), skipped {sum(skipped.values())})"
+        f"({len(bundles)} bundle(s), {packs['unpacked']}/{packs['scanned']} pack(s) unpacked, "
+        f"skipped {sum(skipped.values())})"
     )
     return 0
 
