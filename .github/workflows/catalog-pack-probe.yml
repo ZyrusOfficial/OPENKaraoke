@@ -83,36 +83,37 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "--- usb package files ---"
-            ls "$SRC/okay/kara/usb/" 2>/dev/null || true
-            echo "--- files referencing the container names ---"
-            grep -rln 'kdat\|kpak\|kdb\|KARAUSB' "$SRC" 2>/dev/null | head -12
-            echo "--- okay.kara crypto-ish identifiers ---"
-            grep -rniE 'decrypt|encrypt|cipher|secretkey|ivparameter|cipherinput|cipheroutput' \
-              "$SRC/okay" 2>/dev/null | head -40
-            echo "--- stream-cipher users (outside media3/guava) ---"
-            grep -rln 'CipherInputStream\|CipherOutputStream\|ShortBufferException' "$SRC" 2>/dev/null \
-              | grep -v 'media3\|google/common' | head -10
-            echo "--- native lib crypto strings ---"
+            echo "=== native .so files ==="
             unzip -o -q /tmp/app.apk 'lib/*' -d /tmp/apk 2>/dev/null || true
-            find /tmp/apk -name '*.so' -exec strings -n 6 {} \; 2>/dev/null \
-              | grep -iE 'aes|crypt|karausb|decrypt' | sort -u | head -25
+            find /tmp/apk -name '*.so' | head -5
+            echo "=== native strings: KARAUSB / key context ==="
+            for f in $(find /tmp/apk -name '*.so'); do echo "-- $f"; strings -tx "$f" | grep -i -E 'karausb|H9D|nonce' | head -8; done
+            echo "=== hexdump around KARAUSB1 in .so ==="
+            for f in $(find /tmp/apk -name '*.so'); do
+              off=$(grep -abo 'KARAUSB1' "$f" | head -1 | cut -d: -f1)
+              if [ -n "$off" ]; then
+                echo "== $f @$off"
+                dd if="$f" bs=1 skip=$((off > 16 ? off - 16 : 0)) count=112 2>/dev/null | od -A x -t x1z | head -8
+              fi
+            done
+            echo "=== Xor construction sites ==="
+            grep -rn --include='*.java' -E 'UsbFormat\.Xor|new.*Xor' "$SRC/okay" 2>/dev/null | head -8
+            echo "=== UsbEdition xor/constructor/decryptTo ==="
+            grep -n -E 'xor|UsbEdition\(|decryptTo' "$SRC/okay/kara/usb/UsbEdition.java" 2>/dev/null | head -22
           } > /tmp/summary.txt || true
 
           {
             cat /tmp/summary.txt
-            for f in "$SRC/okay/kara/usb/UsbFormat.java" "$SRC/okay/kara/usb/UsbEdition.java"; do
-              [ -f "$f" ] || continue
-              echo "=== $f (metadata stripped)"
-              clean "$f" > /tmp/clean.java
-              grep -n -B3 -A30 'byte\[\]\|InputStream\|OutputStream\|decrypt\|cipher\|KARA\|USB1\|header\|length\|Random\|xor' \
-                /tmp/clean.java | head -150
-            done
-            echo "--- AppContainer wiring (metadata stripped) ---"
-            if [ -f "$SRC/okay/kara/di/AppContainer.java" ]; then
-              clean "$SRC/okay/kara/di/AppContainer.java" > /tmp/clean2.java
-              grep -n -B3 -A18 'byte\[\]\|Key\|usb\|Usb\|provide' /tmp/clean2.java | head -80
-            fi
+            echo "=== UsbFormat readPlain/readAll/decryptTo ==="
+            sed -n '160,245p' "$SRC/okay/kara/usb/UsbFormat.java" 2>/dev/null \
+              | awk 'length($0) < 500' \
+              | grep -v -E 'checkNotNull|companion|Result\.|CloseableKt|closeFinally|createFailure|m8916|m8922|kotlin\.jvm' | head -46
+            sed -n '300,375p' "$SRC/okay/kara/usb/UsbFormat.java" 2>/dev/null \
+              | awk 'length($0) < 500' \
+              | grep -v -E 'checkNotNull|companion|Result\.|CloseableKt|closeFinally|createFailure|m8916|m8922|kotlin\.jvm' | head -50
+            echo "=== AppContainer provideUsbEdition ==="
+            grep -n -A14 'provideUsbEdition' "$SRC/okay/kara/di/AppContainer.java" 2>/dev/null \
+              | awk 'length($0) < 500' | head -24
           } > /tmp/report.txt || true
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
 
