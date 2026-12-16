@@ -91,13 +91,12 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== full decrypt ==="
+            echo "=== full decrypt: manifest stats + KPAK structure ==="
             curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/kz.zip \
               "https://github.com/PrinceSanguan/KARA-OKAY/releases/download/usb-v1.0.0/Kara-okay-USB-1.0.0.zip" \
               || echo "kz curl failed"
-            ls -la /tmp/kz.zip /tmp/app.apk 2>&1 | head -4
             python3 - <<'PYD' 2>&1
-          import struct, zipfile, traceback
+          import struct, zipfile, json, traceback, collections
           try:
               M32 = 0xFFFFFFFF
               KEY = bytes.fromhex('cb66f8dba48a131556bc26b5c90cc589960923121195e6bc81e1ee3802178a0e')
@@ -126,8 +125,7 @@ jobs:
                   out = bytearray(plen)
                   pos = 0
                   while pos < plen:
-                      counter = pos >> 6
-                      ks = block(KEY, counter, nonce)
+                      ks = block(KEY, pos >> 6, nonce)
                       off = pos & 63
                       n = min(64 - off, plen - pos)
                       for i in range(n):
@@ -137,19 +135,30 @@ jobs:
 
               z = zipfile.ZipFile('/tmp/kz.zip')
               names = z.namelist()
-              idx = [n for n in names if n.endswith('index.kdat')][0]
-              man = decrypt(z.read(idx))
-              print('manifest len', len(man))
-              print('manifest head:', man[:1200].decode('utf-8', 'replace'))
+              man = json.loads(decrypt(z.read([n for n in names if n.endswith('index.kdat')][0])))
+              kinds = collections.Counter(it['kind'] for it in man['items'])
+              cats = collections.Counter(it.get('category', '-') for it in man['items'] if it['kind'] == 'songs')
+              print('manifest: items', len(man['items']), 'kinds', dict(kinds), 'bytes', man['bytes'])
+              print('song packs by category (top12):', cats.most_common(12))
+              print('categories total:', len(cats))
+
               kpa = sorted([n for n in names if n.endswith('.kpak')], key=lambda n: z.getinfo(n).file_size)[0]
               pk = decrypt(z.read(kpa))
-              print('smallest kpak:', kpa, 'plain len', len(pk))
-              print('kpak head hex:', pk[:48].hex())
-              print('kpak head ascii:', ''.join(chr(c) if 32 <= c < 127 else '.' for c in pk[:48]))
-              kdb = [n for n in names if n.endswith('.kdb')][0]
-              kd = decrypt(z.read(kdb)[:4096])
-              print('kdb head:', kdb, 'first64:', kd[:64].hex())
-              print('kdb ascii:', ''.join(chr(c) if 32 <= c < 127 else '.' for c in kd[:64]))
+              open('/tmp/p.bin', 'wb').write(pk)
+              print('kpak:', kpa.split('/')[-1], 'plain', len(pk))
+              print('header u32:', [hex(struct.unpack_from('<I', pk, i)[0]) for i in range(0, 16, 4)])
+              print('first 320 bytes:')
+              for off in range(0, 320, 32):
+                  chunk = pk[off:off+32]
+                  print('%04x  %s  %s' % (off, chunk.hex(), ''.join(chr(c) if 32 <= c < 127 else '.' for c in chunk)))
+              for sig, nm in ((b'PK\x03\x04', 'ZIP'), (b'KARAUSBW', 'WMAGIC'), (b'PK\x05\x06', 'ZIP-EOCD')):
+                  offs = []
+                  i = pk.find(sig)
+                  while i >= 0 and len(offs) < 5:
+                      offs.append(hex(i))
+                      i = pk.find(sig, i + 1)
+                  print(nm, 'offsets:', offs)
+              print('u32le view @0x10..0x60:', [hex(struct.unpack_from('<I', pk, i)[0]) for i in range(0x10, 0x60, 4)])
           except Exception:
               traceback.print_exc()
           PYD
