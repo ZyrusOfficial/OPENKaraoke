@@ -87,59 +87,25 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== keyReady body 80-115 + INDEX/MARKER ==="
-            sed -n '80,115p' "$SRC/okay/kara/usb/UsbEdition.java" 2>/dev/null \
-              | awk 'length($0) < 500' \
-              | grep -v -E 'checkNotNull|companion|Result\.|CloseableKt|closeFinally|createFailure|m8916|m8922' | head -40
-            grep -n 'INDEX =\|MARKER =' "$SRC/okay/kara/usb/UsbEdition.java" 2>/dev/null | head -4
+            echo "=== keyReady body 80-120 UNFILTERED ==="
+            sed -n '80,120p' "$SRC/okay/kara/usb/UsbEdition.java" 2>/dev/null | head -45
+            echo "=== nativeUsbInit call sites ==="
+            grep -rn 'nativeUsbInit' "$SRC/okay" 2>/dev/null | head -6
           } > /tmp/summary.txt || true
 
           {
             cat /tmp/summary.txt
-            echo "=== known-plaintext keystream extraction ==="
-            ZIP_URL="https://github.com/PrinceSanguan/KARA-OKAY/releases/download/usb-v1.0.0/Kara-okay-USB-1.0.0.zip"
-            curl -fL --retry 2 --retry-delay 5 -o /tmp/kz.zip "$ZIP_URL" 2>/dev/null || true
-            python3 - <<'PYK'
-          import zipfile, struct, json
-          try:
-              z = zipfile.ZipFile('/tmp/kz.zip')
-              names = z.namelist()
-              cands = [n for n in names if n.lower().endswith('index.kdat')]
-              if not cands:
-                  cands = [n for n in names if n.lower().endswith('.kdat')]
-              if not cands:
-                  cands = [n for n in names if n.lower().endswith('.kpak')][:1]
-              name = cands[0]
-              data = z.read(name)
-              nonce = struct.unpack_from('<Q', data, 8)[0]
-              plen = struct.unpack_from('<Q', data, 16)[0]
-              ct = data[32:]
-              mark = b'{"karaUsb":1'
-              ks = bytes(a ^ b for a, b in zip(ct, mark))
-              out = {'file': name, 'size': len(data), 'nonce': hex(nonce),
-                     'plainLen': plen, 'ct0_16': ct[:16].hex(), 'ks0_12': ks.hex()}
-              def splitmix(x):
-                  x = (x + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
-                  z = x
-                  z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
-                  z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
-                  return x, (z ^ (z >> 31))
-              def stream(seed, n):
-                  o = b''; x = seed
-                  while len(o) < n:
-                      x, z = splitmix(x)
-                      o += z.to_bytes(8, 'little')
-                  return o
-              c1 = stream(nonce, 16)
-              c2 = stream(nonce ^ 0xDEADBEEFCAFEBABE, 16)
-              out['splitmix_nonce'] = c1[:12].hex()
-              out['splitmix_xorseed'] = c2[:12].hex()
-              out['match1'] = c1[:12] == ks
-              out['match2'] = c2[:12] == ks
-              print(json.dumps(out))
-          except Exception as e:
-              print('ERR', repr(e))
-          PYK
+            echo "=== nm all symbols (usb/key/xor) ==="
+            nm /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | grep -iE 'usb|xor|key|init' | head -12
+            echo "=== readelf symtab ==="
+            readelf -Ws /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | grep -iE 'usb|xor' | head -8
+            echo "=== nativeUsbXor string offsets + context ==="
+            for f in /tmp/apk/lib/x86_64/libkaraoke.so /tmp/apk/lib/arm64-v8a/libkaraoke.so; do
+              echo "-- $f"
+              grep -abo 'nativeUsbXor\|nativeUsbInit' "$f" 2>/dev/null | head -4
+            done
+            echo "=== JNI_OnLoad / RegisterNatives presence ==="
+            grep -abo 'JNI_OnLoad\|RegisterNatives' /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | head -4
           } > /tmp/report.txt || true
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
 
