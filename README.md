@@ -76,3 +76,6 @@ and Android Lint (minSdk 28 gate) run before anything is published.
 * [docs/FUNCTION_AUDIT.md](docs/FUNCTION_AUDIT.md) — function-by-function audit trail.
 * [docs/KARA_OKAY_REVIEW.md](docs/KARA_OKAY_REVIEW.md) — study of KARA-OKAY's documented
   feature set and what OPENKaraoke should take from it.
+* [server/README.md](server/README.md) — the optional catalog server (Cloudflare R2 +
+  Worker): drag-and-drop uploads with no accounts, an `index.json` search index, and
+  free-to-download song files.

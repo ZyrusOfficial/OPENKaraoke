@@ -1,0 +1,2 @@
+# Local-only secrets for `wrangler dev`. Copy to .dev.vars (gitignored).
+UPLOAD_KEY=local-dev-key-change-me

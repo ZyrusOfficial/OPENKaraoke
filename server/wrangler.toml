@@ -1,0 +1,15 @@
+# OPENKaraoke catalog server — Cloudflare Worker in front of an R2 bucket.
+#
+# Free tier (as of Dec 2026): 10 GB storage, 1M writes + 10M reads per month,
+# and egress (downloads) is always $0 — which is the whole point: serving
+# karaoke files to a party costs nothing no matter how often they are played.
+#
+# Before deploying: change `bucket_name` to the bucket you created in the
+# Cloudflare dashboard (R2 → Create bucket), then `wrangler secret put UPLOAD_KEY`.
+name = "openkaraoke-catalog"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[[r2_buckets]]
+binding = "KARAOKE_BUCKET"
+bucket_name = "openkaraoke-catalog"
