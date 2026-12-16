@@ -21,11 +21,24 @@ $DryRun = ($env:OPENKARAOKE_DRYRUN -eq '1')
 $Repo   = 'ZyrusOfficial/OPENKaraoke'
 $Root   = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
 $Work   = Join-Path $Root 'OPENKaraoke'
+$origin = "https://github.com/$Repo.git"
 
 function Say ([string]$m, [string]$c = 'Gray') { Write-Host $m -ForegroundColor $c }
 function OK  ([string]$m) { Say ('[OK] ' + $m) 'Green' }
 function Warn ([string]$m) { Say ('[!] ' + $m) 'Yellow' }
 function Fail ([string]$m) { Write-Host ''; Say ('ERROR: ' + $m) 'Red'; throw $m }
+
+# Run a native command with $ErrorActionPreference temporarily at Continue.
+# git writes progress to stderr; with EAP=Stop, Windows PowerShell 5.1 can
+# turn that redirected stderr into a terminating NativeCommandError - which
+# is exactly how a plain `git clone ... 2>&1` dies after "Cloning into...".
+# Inside this wrapper stderr merges into the captured output instead, and
+# failures are reported via the returned Code (checked explicitly everywhere).
+function WithEap ([scriptblock]$Block) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $Block } finally { $ErrorActionPreference = $prev }
+}
 
 # --- 1) git ---------------------------------------------------------------
 Say '=== OPENKaraoke catalog setup ===' 'Cyan'
@@ -34,26 +47,25 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
         Fail 'git and winget are both missing. Install git manually from https://git-scm.com/download/win and re-run this command.'
     }
-    winget install --id Git.Git -e --source winget --accept-package-agreements --accept-source-agreements
+    $null = WithEap { winget install --id Git.Git -e --source winget --accept-package-agreements --accept-source-agreements 2>&1 | Out-String }
     $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
         Fail 'git was installed but is not in PATH - close this window, open a fresh PowerShell, and re-run the command.'
     }
 }
-OK (git --version)
+OK ("$(WithEap { git --version })".Trim())
 
 # --- 2) GitHub reachable --------------------------------------------------
-$probe = git ls-remote --heads ("https://github.com/$Repo.git") main 2>&1 | Out-String
+$probe = "$(WithEap { git ls-remote --heads $origin main 2>&1 | Out-String })"
 if ($LASTEXITCODE -ne 0) { Fail ('cannot reach github.com - check internet/proxy/firewall, then re-run.' + "`n" + $probe.Trim()) }
 OK 'github.com reachable'
 
 # --- 3) clone or update ---------------------------------------------------
-$origin = "https://github.com/$Repo.git"
 if (Test-Path (Join-Path $Work '.git')) {
-    $url = git -C $Work remote get-url origin 2>&1 | Out-String
+    $url = "$(WithEap { git -C $Work remote get-url origin 2>&1 | Out-String })"
     if ($url -notlike "*$Repo*") { Fail ("'$Work' is a git repo but not the $Repo clone - rename/move that folder, then re-run.") }
     OK ('updating existing clone at ' + $Work)
-    $null = git -C $Work fetch origin --prune 2>&1 | Out-String
+    $null = WithEap { git -C $Work fetch origin --prune 2>&1 | Out-String }
     if ($LASTEXITCODE -ne 0) { Fail 'git fetch failed - check network/proxy and re-run.' }
 } else {
     if (Test-Path $Work) {
@@ -61,13 +73,15 @@ if (Test-Path (Join-Path $Work '.git')) {
         if ($stuff.Count -gt 0) { Fail ("'$Work' exists but is not a git clone - move/rename that folder, then re-run.") }
     }
     OK ('cloning into ' + $Work + ' ...')
-    $null = git clone $origin $Work 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0) { Fail 'clone failed - check network and re-run.' }
+    $clog = "$(WithEap { git clone $origin $Work 2>&1 | Out-String })"
+    if ($LASTEXITCODE -ne 0) { Fail ('clone failed - check network and re-run.' + "`n" + $clog) }
 }
 
 # --- 4) commit identity (repo-local only, never touches global config) ----
-if (-not (git -C $Work config user.name))  { git -C $Work config user.name 'openkaraoke-uploader' | Out-Null }
-if (-not (git -C $Work config user.email)) { git -C $Work config user.email 'uploader@openkaraoke.local' | Out-Null }
+$haveName = "$(WithEap { git -C $Work config user.name 2>&1 | Out-String })"
+if (-not $haveName.Trim()) { $null = WithEap { git -C $Work config user.name 'openkaraoke-uploader' 2>&1 | Out-String } }
+$haveMail = "$(WithEap { git -C $Work config user.email 2>&1 | Out-String })"
+if (-not $haveMail.Trim()) { $null = WithEap { git -C $Work config user.email 'uploader@openkaraoke.local' 2>&1 | Out-String } }
 
 # --- 5) keep any files already sitting in inbox safe across branch ops ----
 $Inbox = Join-Path $Work 'inbox'
@@ -82,9 +96,9 @@ if (Test-Path $Inbox) {
 
 # --- 6) branch: prefer the remote catalog-inbox, else fresh from main -----
 $base = 'origin/main'
-$null = git -C $Work rev-parse --verify --quiet origin/catalog-inbox 2>&1 | Out-Null
+$null = WithEap { git -C $Work rev-parse --verify --quiet origin/catalog-inbox 2>&1 | Out-String }
 if ($LASTEXITCODE -eq 0) { $base = 'origin/catalog-inbox' }
-$null = git -C $Work checkout -B catalog-inbox $base 2>&1 | Out-String
+$null = WithEap { git -C $Work checkout -B catalog-inbox $base 2>&1 | Out-String }
 if ($LASTEXITCODE -ne 0) { Fail ('could not create branch catalog-inbox - if ' + $Work + ' has local edits, move them aside and re-run.') }
 OK ('branch catalog-inbox ready (based on ' + $base + ')')
 
@@ -96,7 +110,7 @@ if ($Keep) {
 New-Item -ItemType Directory -Path $Inbox -Force | Out-Null
 
 # --- 8) pipeline live on main? (the ingest workflow must be merged) ------
-$null = git -C $Work cat-file -e 'origin/main:.github/workflows/catalog-inbox.yml' 2>&1 | Out-Null
+$null = WithEap { git -C $Work cat-file -e 'origin/main:.github/workflows/catalog-inbox.yml' 2>&1 | Out-String }
 if ($LASTEXITCODE -ne 0) {
     $msg = 'the catalog upload pipeline is not live on main yet - PR #3 must be merged first: https://github.com/' + $Repo + '/pull/3'
     if ($DryRun) { Warn ($msg + ' (continuing: dry run)') } else { Fail ($msg + "`nYour files stay safe in " + $Inbox + ' - merge PR #3, then re-run this command.') }
@@ -129,15 +143,15 @@ if ($noSep.Count -gt 0) { Warn ('no "Artist - Title" in: ' + (($noSep | ForEach-
 Say ('found {0} file(s) in inbox' -f $files.Count) 'Cyan'
 
 # --- 11) stage + commit ---------------------------------------------------
-$null = git -C $Work add -A -- inbox 2>&1 | Out-String
+$null = WithEap { git -C $Work add -A -- inbox 2>&1 | Out-String }
 if ($LASTEXITCODE -ne 0) { Fail 'git add failed (see output above).' }
-$staged = git -C $Work diff --cached --name-only 2>&1 | Out-String
+$staged = "$(WithEap { git -C $Work diff --cached --name-only 2>&1 | Out-String })"
 if (-not $staged.Trim()) {
     Say 'Nothing new to upload - inbox matches the last push.' 'Yellow'
     return
 }
 $cmsg = 'Upload {0} file(s) to the catalog ({1:yyyy-MM-dd HH:mm})' -f $files.Count, (Get-Date)
-$null = git -C $Work commit -m $cmsg 2>&1 | Out-String
+$null = WithEap { git -C $Work commit -m $cmsg 2>&1 | Out-String }
 if ($LASTEXITCODE -ne 0) { Fail 'git commit failed (see output above).' }
 OK 'committed locally'
 
@@ -149,16 +163,16 @@ if ($DryRun) {
 }
 Say ''
 Say 'A browser window may open the first time to authorize git - sign in with your GitHub account.' 'Yellow'
-$push = git -C $Work push origin catalog-inbox 2>&1 | Out-String
+$push = "$(WithEap { git push origin catalog-inbox 2>&1 | Out-String })"
 if ($LASTEXITCODE -ne 0) {
     Warn 'push rejected - syncing with the remote branch and retrying once...'
-    $null = git -C $Work fetch origin --prune 2>&1 | Out-Null
-    $null = git -C $Work rev-parse --verify --quiet origin/catalog-inbox 2>&1 | Out-Null
+    $null = WithEap { git -C $Work fetch origin --prune 2>&1 | Out-String }
+    $null = WithEap { git -C $Work rev-parse --verify --quiet origin/catalog-inbox 2>&1 | Out-String }
     if ($LASTEXITCODE -eq 0) {
-        $null = git -C $Work rebase origin/catalog-inbox 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) { $null = git -C $Work rebase --abort 2>&1 | Out-Null; Fail ('push failed and auto-sync did not help:' + "`n" + $push) }
+        $null = WithEap { git -C $Work rebase origin/catalog-inbox 2>&1 | Out-String }
+        if ($LASTEXITCODE -ne 0) { $null = WithEap { git -C $Work rebase --abort 2>&1 | Out-String }; Fail ('push failed and auto-sync did not help:' + "`n" + $push) }
     }
-    $push = git -C $Work push origin catalog-inbox 2>&1 | Out-String
+    $push = "$(WithEap { git push origin catalog-inbox 2>&1 | Out-String })"
     if ($LASTEXITCODE -ne 0) {
         Fail ('git push failed:' + "`n" + $push + "`nTroubleshooting: run  git -C `"" + $Work + '`" push origin catalog-inbox  and follow any sign-in prompts; behind a proxy, set git http.proxy.')
     }

@@ -68,18 +68,36 @@ jobs:
       - name: 'Dry-run E2E through the iex path (empty inbox, then a song)'
         shell: powershell
         run: |
-          $work = Join-Path $env:USERPROFILE 'OPENKaraoke'
-          if (Test-Path $work) { Remove-Item -Recurse -Force $work }
-          $env:OPENKARAOKE_DRYRUN = '1'
-          # run 1: fresh clone, empty inbox -> stops with "No songs found yet"
-          iex (Get-Content (Join-Path $PWD 'tools\setup-catalog.ps1') -Raw)
-          if (-not (Test-Path (Join-Path $work '.git'))) { Write-Host 'clone missing after run 1'; exit 1 }
-          # run 2: a song appears -> validate + commit; dry run suppresses the push
-          New-Item -ItemType Directory -Path (Join-Path $work 'inbox') -Force | Out-Null
-          Set-Content -Path (Join-Path $work 'inbox\AC Test - Song.mp3') -Value 'dry-run audio stand-in'
-          iex (Get-Content (Join-Path $PWD 'tools\setup-catalog.ps1') -Raw)
-          $log = git -C $work log -1 --name-only --pretty=format:%s
-          Write-Host $log
-          if ($log -notmatch 'Upload 1 file') { Write-Host 'commit message unexpected'; exit 1 }
-          if ($log -notmatch 'AC Test - Song\.mp3') { Write-Host 'commit does not contain the test song'; exit 1 }
-          Write-Host 'E2E OK'
+          $phase = 'startup'
+          try {
+            $work = Join-Path $env:USERPROFILE 'OPENKaraoke'
+            if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+            $env:OPENKARAOKE_DRYRUN = '1'
+
+            $phase = 'run 1 (fresh clone, empty inbox)'
+            Write-Host '::notice::E2E phase: run 1 start'
+            iex (Get-Content (Join-Path $PWD 'tools\setup-catalog.ps1') -Raw)
+            if (-not (Test-Path (Join-Path $work '.git'))) { throw 'clone missing after run 1' }
+            Write-Host '::notice::E2E phase: run 1 done (clone + setup OK)'
+
+            $phase = 'prepare test song'
+            New-Item -ItemType Directory -Path (Join-Path $work 'inbox') -Force | Out-Null
+            Set-Content -Path (Join-Path $work 'inbox\AC Test - Song.mp3') -Value 'dry-run audio stand-in'
+
+            $phase = 'run 2 (song present, commit path)'
+            Write-Host '::notice::E2E phase: run 2 start'
+            iex (Get-Content (Join-Path $PWD 'tools\setup-catalog.ps1') -Raw)
+            Write-Host '::notice::E2E phase: run 2 done'
+
+            $phase = 'assert commit'
+            $log = git -C $work log -1 --name-only --pretty=format:%s
+            if ($LASTEXITCODE -ne 0) { throw "git log failed (exit $LASTEXITCODE)" }
+            Write-Host ('::notice::commit log: ' + (($log -replace "`r?`n", ' | ')))
+            if ($log -notmatch 'Upload 1 file') { throw "commit message unexpected: $log" }
+            if ($log -notmatch 'AC Test - Song\.mp3') { throw "commit does not contain the test song: $log" }
+            Write-Host 'E2E OK'
+          } catch {
+            Write-Host "::error::E2E failed at [$phase]: $($_.Exception.Message)"
+            Write-Host ($_ | Out-String)
+            exit 1
+          }
