@@ -91,23 +91,20 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== KEY SOURCE 0x4018 (32 bytes) ==="
-            dd if=/tmp/apk/lib/x86_64/libkaraoke.so bs=1 skip=$((0x4018)) count=32 2>/dev/null | od -A x -t x1z
-            echo "=== CHACHA IV 0x35ba (16 bytes) ==="
-            dd if=/tmp/apk/lib/x86_64/libkaraoke.so bs=1 skip=$((0x35ba)) count=16 2>/dev/null | od -A x -t x1z
-            echo "=== same regions in armeabi ==="
-            off=$(grep -abo 'kara-usb-1' /tmp/apk/lib/armeabi-v7a/libkaraoke.so | head -1 | cut -d: -f1)
-            echo "armeabi kara-usb-1@$off"
+            echo "=== full dc63-dd50 (post-mix pipeline) ==="
+            objdump -d --no-show-raw-insn --start-address=0xdc63 --stop-address=0xdd50 \
+              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,75p'
           } > /tmp/summary.txt || true
 
           {
             cat /tmp/summary.txt
-            echo "=== e5d0 TAIL (state add? ret) ==="
-            objdump -d --no-show-raw-insn --start-address=0xe6e0 --stop-address=0xe800 \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,70p'
-            echo "=== post-key calls dc80-dd40 ==="
-            objdump -d --no-show-raw-insn --start-address=0xdc80 --stop-address=0xdd40 \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | grep -E 'call|movdqa|movaps|0x1d610' | head -30
+            echo "=== hash-constant xrefs (identify transforms) ==="
+            objdump -d --no-show-raw-insn /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null \
+              | grep -E '0x6a09e667|0xbb67ae85|0x67452301|0xd76aa478|0x9e3779b1|0x85ebca6b|0x243f6a88|0x13198a2e' \
+              | head -20
+            echo "=== 10a50 head ==="
+            objdump -d --no-show-raw-insn --start-address=0x10a50 --stop-address=0x10ad8 \
+              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,45p'
           } > /tmp/report.txt || true
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
 
