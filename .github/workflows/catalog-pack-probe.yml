@@ -91,41 +91,19 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== APK signer candidates (fixed parse) ==="
-          python3 - <<'PYC'
-          import hashlib, struct
-          data = open('/tmp/app.apk', 'rb').read()
-          idx = data.rfind(b'APK Sig Block 42')
-          print('magic at', idx)
-          if idx >= 8:
-              bs2 = struct.unpack_from('<Q', data, idx - 8)[0]
-              pairs_len = bs2 - 24
-              pairs_start = idx - 8 - pairs_len
-              print('bs2', bs2, 'pairs_start', pairs_start)
-              pp = pairs_start
-              pend = idx - 8
-              while pp + 12 <= pend:
-                  ln = struct.unpack_from('<Q', data, pp)[0]
-                  pid = struct.unpack_from('<I', data, pp + 8)[0]
-                  val = data[pp + 12:pp + 8 + ln]
-                  print('pair', hex(pid), 'len', ln)
-                  if pid in (0x7109871a, 0xf05368c0):
-                      c = val.find(bytes.fromhex('3082'))
-                      if c >= 0:
-                          cl = struct.unpack_from('>H', val, c + 2)[0] + 4
-                          cert = val[c:c + cl]
-                          print('cert_len', len(cert))
-                          print('cert_sha256', hashlib.sha256(cert).hexdigest())
-                          print('val_sha256', hashlib.sha256(val).hexdigest())
-                  pp += 8 + ln
-          PYC
+            echo "=== de90-e010 pair walk -> signer -> digest -> string ==="
+            objdump -d --no-show-raw-insn --start-address=0xde90 --stop-address=0xe010 \
+              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,95p'
           } > /tmp/summary.txt || true
 
           {
             cat /tmp/summary.txt
-            echo "=== dda3-de90 fread + signer parse -> digest -> string ==="
-            objdump -d --no-show-raw-insn --start-address=0xdda3 --stop-address=0xde90 \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,80p'
+            echo "=== 10e40 head (string builder) ==="
+            objdump -d --no-show-raw-insn --start-address=0x10e40 --stop-address=0x10ec8 \
+              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,45p'
+            echo "=== f380 head (sha512 finalize?) ==="
+            objdump -d --no-show-raw-insn --start-address=0xf380 --stop-address=0xf420 \
+              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,50p'
           } > /tmp/report.txt || true
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
 
