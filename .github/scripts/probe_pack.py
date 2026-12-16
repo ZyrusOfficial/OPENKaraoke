@@ -36,13 +36,35 @@ SIGS = {
     "mkv": b"\x1aE\xdf\xa3",
     "mp4ftyp": b"ftyp",
 }
-DECOMP = (
-    ("zlib", zlib.decompress),
-    ("gzip", gzip.decompress),
-    ("bz2", bz2.decompress),
-    ("lzma", lzma.decompress),
+OFFSETS = (32, 36, 40, 44, 48, 56, 64, 8, 12, 16, 20, 24, 28, 128, 0, 4)
+KNOWN_PREFIXES = (
+    b"MThd", b"PK\x03\x04", b"ID3", b"OggS", b"fLaC",
+    b"\xff\xfb", b"\xff\xf3", b"\xff\xf2", b"RIFF", b"\x1aE\xdf\xa3",
 )
-OFFSETS = (4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 48, 64, 128)
+
+
+def decompressors():
+    """(name, factory) pairs; decompressobj tolerates truncated input."""
+    return (
+        ("deflate-raw", lambda: zlib.decompressobj(-15)),
+        ("zlib", lambda: zlib.decompressobj(15)),
+        ("gzip", lambda: zlib.decompressobj(31)),
+        ("bz2", bz2.BZ2Decompressor),
+        ("lzma", lzma.LZMADecompressor),
+    )
+
+
+def entropy_bits(data: bytes) -> float:
+    return entropy(data) if data else 0.0
+
+
+def decoded_summary(out: bytes) -> dict:
+    return {
+        "outLen": len(out),
+        "outHead": out[:24].hex(),
+        "entropy": round(entropy_bits(out[:4096]), 2),
+        "strings": strings(out[:8192], limit=12),
+    }
 
 
 def entropy(data: bytes) -> float:
@@ -79,18 +101,19 @@ def analyze(name: str, data: bytes) -> dict:
     result["u32"] = u32
 
     hits = []
-    for codec, fn in DECOMP:
+    for codec, factory in decompressors():
         for off in OFFSETS:
             if off >= len(head):
                 break
             try:
-                out = fn(head[off:])
+                dec = factory()
+                out = dec.decompress(head[off:])[:8192]
             except Exception:
                 continue
-            if out:
-                hits.append(
-                    {"codec": codec, "off": off, "outLen": len(out), "outHead": out[:24].hex()}
-                )
+            if out and entropy_bits(out[:1024]) < 7.2:
+                entry = {"codec": codec, "off": off}
+                entry.update(decoded_summary(out))
+                hits.append(entry)
                 break
     result["decompress"] = hits
 
@@ -100,6 +123,46 @@ def analyze(name: str, data: bytes) -> dict:
         if i >= 0:
             sigs.append({"sig": sig_name, "off": i})
     result["signatures"] = sigs
+
+    # Obfuscation sweeps over the payload (payload starts at 32 for the
+    # KARAUSB1 container): single-byte XOR/ADD, per-byte ROL/ROR, nibble
+    # swap, repeating XOR with the magic and with header bytes 8..16.
+    payload = data[32:32 + 4096] if len(data) > 32 else b""
+    obfuscation = []
+    if payload:
+        def looks_plain(decoded: bytes) -> bool:
+            if decoded.startswith(KNOWN_PREFIXES):
+                return True
+            return entropy_bits(decoded[:512]) < 5.5 and decoded[:1] not in (b"",)
+
+        for k in range(256):
+            decoded = bytes(b ^ k for b in payload)
+            if decoded.startswith(KNOWN_PREFIXES):
+                obfuscation.append({"scheme": f"xor-{k:#04x}", "head": decoded[:24].hex(),
+                                    "strings": strings(decoded[:4096], limit=6)})
+                break
+            decoded = bytes((b + k) & 0xFF for b in payload)
+            if decoded.startswith(KNOWN_PREFIXES):
+                obfuscation.append({"scheme": f"add-{k:#04x}", "head": decoded[:24].hex(),
+                                    "strings": strings(decoded[:4096], limit=6)})
+                break
+        for rot in range(1, 8):
+            decoded = bytes(((b << rot) | (b >> (8 - rot))) & 0xFF for b in payload)
+            if decoded.startswith(KNOWN_PREFIXES) or entropy_bits(decoded[:512]) < 4.5:
+                obfuscation.append({"scheme": f"rol-{rot}", "head": decoded[:24].hex(),
+                                    "strings": strings(decoded[:4096], limit=6)})
+                break
+        nib = bytes(((b << 4) | (b >> 4)) & 0xFF for b in payload)
+        if nib.startswith(KNOWN_PREFIXES) or entropy_bits(nib[:512]) < 4.5:
+            obfuscation.append({"scheme": "nibble-swap", "head": nib[:24].hex(),
+                                "strings": strings(nib[:4096], limit=6)})
+        for key in (b"KARAUSB1", data[8:16]):
+            decoded = bytes(payload[i] ^ key[i % len(key)] for i in range(len(payload)))
+            if decoded.startswith(KNOWN_PREFIXES) or entropy_bits(decoded[:512]) < 5.5:
+                obfuscation.append({"scheme": f"xor-key:{key[:8].hex()}",
+                                    "head": decoded[:24].hex(),
+                                    "strings": strings(decoded[:4096], limit=6)})
+    result["obfuscation"] = obfuscation
 
     # Offset-table hypothesis: a run of little-endian u32s right after a
     # small header. Increasing values below the file size look like offsets.
