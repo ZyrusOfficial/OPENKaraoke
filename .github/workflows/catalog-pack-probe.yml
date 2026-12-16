@@ -91,54 +91,41 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== SHA512 IV constants 0x40d0 (64B) + mode@35b6 ==="
-            dd if=/tmp/apk/lib/x86_64/libkaraoke.so bs=1 skip=$((0x40d0)) count=64 2>/dev/null | od -A x -t x1z
-            dd if=/tmp/apk/lib/x86_64/libkaraoke.so bs=1 skip=$((0x35b6)) count=4 2>/dev/null | strings -n 2
-            echo "=== APK signer candidates (runner-computed) ==="
-            python3 - <<'PYC'
-          import zipfile, hashlib, struct
-          apk = '/tmp/app.apk'
-          data = open(apk, 'rb').read()
-          # APK Signing Block: magic 'APK Sig Block 42' at end of CD - 16
+            echo "=== APK signer candidates (fixed parse) ==="
+          python3 - <<'PYC'
+          import hashlib, struct
+          data = open('/tmp/app.apk', 'rb').read()
           idx = data.rfind(b'APK Sig Block 42')
-          print('sigblock magic at', idx)
-          out = {}
-          if idx > 0:
-              size_off = idx - 24
-              bs = struct.unpack_from('<Q', data, size_off)[0]
-              block_start = idx + 16 - bs
-              print('block size', bs, 'start', block_start)
-              # first pair: id-value pair — id 0x7109871a = v2 signer
-              p = block_start + 8
-              end = size_off - 8
-              while p < end - 12:
-                  ln = struct.unpack_from('<Q', data, p)[0]
-                  pid = struct.unpack_from('<I', data, p + 8)[0]
-                  if pid in (0x7109871a, 0xf05368c0, 0x1b93ad61):
-                      val = data[p + 12:p + 8 + ln]
-                      out[hex(pid)] = hashlib.sha256(val).hexdigest()
-                      # v2 signer: sequence -> first signer -> signedData -> digests -> signer cert
-                      # crude: find first X.509 (0x3082 DER) inside
-                      c = val.find(b'\x30\x82')
+          print('magic at', idx)
+          if idx >= 8:
+              bs2 = struct.unpack_from('<Q', data, idx - 8)[0]
+              pairs_len = bs2 - 24
+              pairs_start = idx - 8 - pairs_len
+              print('bs2', bs2, 'pairs_start', pairs_start)
+              pp = pairs_start
+              pend = idx - 8
+              while pp + 12 <= pend:
+                  ln = struct.unpack_from('<Q', data, pp)[0]
+                  pid = struct.unpack_from('<I', data, pp + 8)[0]
+                  val = data[pp + 12:pp + 8 + ln]
+                  print('pair', hex(pid), 'len', ln)
+                  if pid in (0x7109871a, 0xf05368c0):
+                      c = val.find(bytes.fromhex('3082'))
                       if c >= 0:
                           cl = struct.unpack_from('>H', val, c + 2)[0] + 4
                           cert = val[c:c + cl]
-                          out['cert_der_sha256'] = hashlib.sha256(cert).hexdigest()
-                          out['cert_len'] = len(cert)
-                  p += 8 + ln
-          for k, v in out.items():
-              print(k, v)
+                          print('cert_len', len(cert))
+                          print('cert_sha256', hashlib.sha256(cert).hexdigest())
+                          print('val_sha256', hashlib.sha256(val).hexdigest())
+                  pp += 8 + ln
           PYC
           } > /tmp/summary.txt || true
 
           {
             cat /tmp/summary.txt
-            echo "=== dda3-dc63 signer parse -> digest -> hex ==="
-            objdump -d --no-show-raw-insn --start-address=0xdda3 --stop-address=0xdc63 \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,100p'
-            echo "=== edb0 head (sha512 update?) ==="
-            objdump -d --no-show-raw-insn --start-address=0xedb0 --stop-address=0xee30 \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,45p'
+            echo "=== dda3-de90 fread + signer parse -> digest -> string ==="
+            objdump -d --no-show-raw-insn --start-address=0xdda3 --stop-address=0xde90 \
+              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,80p'
           } > /tmp/report.txt || true
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
 
