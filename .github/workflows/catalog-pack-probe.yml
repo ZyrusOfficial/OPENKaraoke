@@ -91,60 +91,64 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== full decrypt: index.kdat + smallest kpak + kdb head ==="
-            python3 - <<'PYD'
-          import struct, zipfile
-          M32 = 0xFFFFFFFF
-          KEY = bytes.fromhex('cb66f8dba48a131556bc26b5c90cc589960923121195e6bc81e1ee3802178a0e')
+            echo "=== full decrypt ==="
+            ls -la /tmp/kz.zip /tmp/app.apk 2>&1 | head -4
+            python3 - <<'PYD' 2>&1
+          import struct, zipfile, traceback
+          try:
+              M32 = 0xFFFFFFFF
+              KEY = bytes.fromhex('cb66f8dba48a131556bc26b5c90cc589960923121195e6bc81e1ee3802178a0e')
 
-          def rotl(x, n): return ((x << n) | (x >> (32 - n))) & M32
-          def qr(s, a, b, c, d):
-              s[a] = (s[a] + s[b]) & M32; s[d] ^= s[a]; s[d] = rotl(s[d], 16)
-              s[c] = (s[c] + s[d]) & M32; s[b] ^= s[c]; s[b] = rotl(s[b], 12)
-              s[a] = (s[a] + s[b]) & M32; s[d] ^= s[a]; s[d] = rotl(s[d], 8)
-              s[c] = (s[c] + s[d]) & M32; s[b] ^= s[c]; s[b] = rotl(s[b], 7)
-          def block(key, counter, nonce):
-              st = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]
-              st += list(struct.unpack('<8I', key))
-              st += [counter & M32, (counter >> 32) & M32]
-              st += [nonce & M32, (nonce >> 32) & M32]
-              w = st[:]
-              for _ in range(10):
-                  qr(w,0,4,8,12); qr(w,1,5,9,13); qr(w,2,6,10,14); qr(w,3,7,11,15)
-                  qr(w,0,5,10,15); qr(w,1,6,11,12); qr(w,2,7,8,13); qr(w,3,4,9,14)
-              return struct.pack('<16I', *[(w[i]+st[i]) & M32 for i in range(16)])
+              def rotl(x, n): return ((x << n) | (x >> (32 - n))) & M32
+              def qr(s, a, b, c, d):
+                  s[a] = (s[a] + s[b]) & M32; s[d] ^= s[a]; s[d] = rotl(s[d], 16)
+                  s[c] = (s[c] + s[d]) & M32; s[b] ^= s[c]; s[b] = rotl(s[b], 12)
+                  s[a] = (s[a] + s[b]) & M32; s[d] ^= s[a]; s[d] = rotl(s[d], 8)
+                  s[c] = (s[c] + s[d]) & M32; s[b] ^= s[c]; s[b] = rotl(s[b], 7)
+              def block(key, counter, nonce):
+                  st = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]
+                  st += list(struct.unpack('<8I', key))
+                  st += [counter & M32, (counter >> 32) & M32]
+                  st += [nonce & M32, (nonce >> 32) & M32]
+                  w = st[:]
+                  for _ in range(10):
+                      qr(w,0,4,8,12); qr(w,1,5,9,13); qr(w,2,6,10,14); qr(w,3,7,11,15)
+                      qr(w,0,5,10,15); qr(w,1,6,11,12); qr(w,2,7,8,13); qr(w,3,4,9,14)
+                  return struct.pack('<16I', *[(w[i]+st[i]) & M32 for i in range(16)])
 
-          def decrypt(blob):
-              nonce = struct.unpack_from('<Q', blob, 8)[0]
-              plen = struct.unpack_from('<Q', blob, 16)[0]
-              ct = blob[32:32+plen]
-              out = bytearray(plen)
-              pos = 0
-              while pos < plen:
-                  counter = pos >> 6
-                  ks = block(KEY, counter, nonce)
-                  off = pos & 63
-                  n = min(64 - off, plen - pos)
-                  for i in range(n):
-                      out[pos + i] = ct[pos + i] ^ ks[off + i]
-                  pos += n
-              return bytes(out)
+              def decrypt(blob):
+                  nonce = struct.unpack_from('<Q', blob, 8)[0]
+                  plen = struct.unpack_from('<Q', blob, 16)[0]
+                  ct = blob[32:32+plen]
+                  out = bytearray(plen)
+                  pos = 0
+                  while pos < plen:
+                      counter = pos >> 6
+                      ks = block(KEY, counter, nonce)
+                      off = pos & 63
+                      n = min(64 - off, plen - pos)
+                      for i in range(n):
+                          out[pos + i] = ct[pos + i] ^ ks[off + i]
+                      pos += n
+                  return bytes(out)
 
-          z = zipfile.ZipFile('/tmp/kz.zip')
-          names = z.namelist()
-          idx = [n for n in names if n.endswith('index.kdat')][0]
-          man = decrypt(z.read(idx))
-          print('manifest len', len(man))
-          print('manifest head:', man[:1200].decode('utf-8', 'replace'))
-          kpa = sorted([n for n in names if n.endswith('.kpak')], key=lambda n: z.getinfo(n).file_size)[0]
-          pk = decrypt(z.read(kpa))
-          print('smallest kpak:', kpa, 'plain len', len(pk))
-          print('kpak head hex:', pk[:48].hex())
-          print('kpak head ascii:', ''.join(chr(c) if 32 <= c < 127 else '.' for c in pk[:48]))
-          kdb = [n for n in names if n.endswith('.kdb')][0]
-          kd = decrypt(z.read(kdb)[:4096])
-          print('kdb head:', kdb, 'first64:', kd[:64].hex())
-          print('kdb ascii:', ''.join(chr(c) if 32 <= c < 127 else '.' for c in kd[:64]))
+              z = zipfile.ZipFile('/tmp/kz.zip')
+              names = z.namelist()
+              idx = [n for n in names if n.endswith('index.kdat')][0]
+              man = decrypt(z.read(idx))
+              print('manifest len', len(man))
+              print('manifest head:', man[:1200].decode('utf-8', 'replace'))
+              kpa = sorted([n for n in names if n.endswith('.kpak')], key=lambda n: z.getinfo(n).file_size)[0]
+              pk = decrypt(z.read(kpa))
+              print('smallest kpak:', kpa, 'plain len', len(pk))
+              print('kpak head hex:', pk[:48].hex())
+              print('kpak head ascii:', ''.join(chr(c) if 32 <= c < 127 else '.' for c in pk[:48]))
+              kdb = [n for n in names if n.endswith('.kdb')][0]
+              kd = decrypt(z.read(kdb)[:4096])
+              print('kdb head:', kdb, 'first64:', kd[:64].hex())
+              print('kdb ascii:', ''.join(chr(c) if 32 <= c < 127 else '.' for c in kd[:64]))
+          except Exception:
+              traceback.print_exc()
           PYD
           } > /tmp/summary.txt || true
 
