@@ -1,3 +1,7 @@
 node_modules/
 .wrangler/
 .dev.vars
+# Local deployment identity — the agent reads these to upload, they are
+# never committed and never need to appear in chat.
+.base_url
+.upload_key
