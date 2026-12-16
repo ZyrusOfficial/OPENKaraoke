@@ -198,6 +198,8 @@ def main() -> int:
             n = info.filename.lower()
             if n.endswith("index.kdat"):
                 targets.append(info)
+            elif n.endswith(".id") and info.file_size <= 4096:
+                targets.append(info)
             elif n.endswith(".kdb") and not any(t.filename.lower().endswith(".kdb") for t in targets):
                 targets.append(info)
             elif n.endswith(".kpak"):

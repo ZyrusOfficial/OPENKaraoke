@@ -13,6 +13,14 @@ on:
         required: true
         default: https://github.com/PrinceSanguan/KARA-OKAY/releases/download/usb-v1.0.0/Kara-okay-USB-1.0.0.zip
         type: string
+      mode:
+        description: "pack = probe zip containers; app = extract crypto hints from an APK"
+        required: false
+        default: pack
+        type: choice
+        options:
+          - pack
+          - app
 
 permissions:
   contents: read
@@ -25,7 +33,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download and probe
+      - name: Download and probe packs
+        if: ${{ inputs.mode != 'app' }}
         env:
           IMPORT_URL: ${{ inputs.url }}
         run: |
@@ -44,3 +53,38 @@ jobs:
           PY
           cat /tmp/notices.txt
           echo "::notice::probe complete ($(wc -c < /tmp/probe.json) bytes)"
+
+      - name: Download and probe app
+        if: ${{ inputs.mode == 'app' }}
+        env:
+          APP_URL: ${{ inputs.url }}
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/app.apk "$APP_URL"
+          ls -lh /tmp/app.apk
+          mkdir -p /tmp/apk
+          unzip -o -q /tmp/app.apk 'classes*.dex' -d /tmp/apk || true
+          unzip -o -q /tmp/app.apk 'lib/*' -d /tmp/apk || true
+          unzip -l /tmp/app.apk | tail -n +4 | head -60 > /tmp/apk-listing.txt || true
+          {
+            find /tmp/apk -name '*.dex' -exec strings -n 4 {} \;
+            find /tmp/apk -name '*.so' -exec strings -n 6 {} \;
+          } > /tmp/allstrings.txt
+          wc -l /tmp/allstrings.txt
+          grep -Ei 'KARAUSB1|javax/crypto|SecretKey|IvParameter|AES|CBC|CTR|GCM|PKCS|Cipher|encrypt|decrypt|xor|deflate|zlib|cipher' \
+            /tmp/allstrings.txt | sort -u | head -300 > /tmp/hints.txt || true
+          {
+            echo "--- apk listing (tail) ---"
+            cat /tmp/apk-listing.txt
+            echo "--- crypto/string hints ($(wc -l < /tmp/hints.txt)) ---"
+            cat /tmp/hints.txt
+          } > /tmp/report.txt
+          python3 - <<'PY' > /tmp/notices.txt
+          import pathlib
+          data = pathlib.Path('/tmp/report.txt').read_text(errors='replace').replace('\n', ' | ')
+          step = 1400
+          for i in range(0, len(data), step):
+              print(f"::notice::app part {i // step}: {data[i:i + step]}")
+          PY
+          cat /tmp/notices.txt
+          echo "::notice::app probe complete"
