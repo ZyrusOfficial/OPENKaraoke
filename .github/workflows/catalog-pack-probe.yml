@@ -116,7 +116,18 @@ jobs:
 
               z = zipfile.ZipFile('/tmp/kz.zip')
               names = z.namelist()
-              man = json.loads(decrypt_file(z.read([n for n in names if n.endswith('index.kdat')][0])))
+              by_base = {n.rsplit('/', 1)[-1]: n for n in names}
+              def zpath(key):
+                  if key in names:
+                      return key
+                  base = key.rsplit('/', 1)[-1]
+                  if base in by_base:
+                      return by_base[base]
+                  cands = [n for n in names if n.endswith('/' + key)]
+                  if len(cands) == 1:
+                      return cands[0]
+                  raise KeyError(key)
+              man = json.loads(decrypt_file(z.read(zpath('index.kdat'))))
               song_packs = [it for it in man['items'] if it['kind'] == 'songs']
               others = [it for it in man['items'] if it['kind'] != 'songs']
               print('manifest: items', len(man['items']), '| song packs', len(song_packs), '| version', man.get('version'), '| built', man.get('built'))
@@ -128,7 +139,7 @@ jobs:
               pack_lines = []
               smallest = None
               for it in song_packs:
-                  raw = z.read(it['key'])
+                  raw = z.read(zpath(it['key']))
                   plain = decrypt_file(raw)
                   assert plain[:4] == b'KPAK', it['key']
                   ver, count, tbl = struct.unpack_from('<III', plain, 4)
@@ -158,7 +169,7 @@ jobs:
               print('EXTENSIONS:', dict(exts))
               print('TOTAL SONGS:', total)
               it, count = smallest
-              plain = decrypt_file(z.read(it['key']))
+              plain = decrypt_file(z.read(zpath(it['key'])))
               ver, count, tbl = struct.unpack_from('<III', plain, 4)
               p = 16
               print(f'--- ALL {count} ENTRIES OF SMALLEST PACK {it["name"]} ---')
