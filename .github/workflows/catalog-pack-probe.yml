@@ -83,15 +83,22 @@ jobs:
           "$JADX" -d /tmp/jadx-out --no-imports /tmp/app.apk >/tmp/jadx.log 2>&1 || { echo "::warning::jadx exited non-zero (output may be partial)"; }
 
           SRC=/tmp/jadx-out/sources
+
+          # extract native libs (was lost in a rewrite; ELF analysis needs them)
+          unzip -o -q /tmp/app.apk 'lib/*' -d /tmp/apk 2>/dev/null || { echo "::warning::lib unzip failed"; }
+          ls /tmp/apk/lib/ 2>/dev/null | head -4
           # drop Kotlin @Metadata blobs and other giant single lines
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
             echo "=== JNI method table -> nativeUsbXor disasm ==="
             python3 - <<'PYE'
-          import struct, subprocess
+          import struct, subprocess, traceback
           path = '/tmp/apk/lib/x86_64/libkaraoke.so'
-          data = open(path, 'rb').read()
+          try:
+              data = open(path, 'rb').read()
+          except Exception as e:
+              print('OPEN FAIL:', repr(e)); raise SystemExit
           e_phoff = struct.unpack_from('<Q', data, 32)[0]
           e_phentsize = struct.unpack_from('<H', data, 54)[0]
           e_phnum = struct.unpack_from('<H', data, 56)[0]
