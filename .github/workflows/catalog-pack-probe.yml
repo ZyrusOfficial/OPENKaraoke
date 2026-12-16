@@ -87,25 +87,95 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== keyReady body 80-120 UNFILTERED ==="
-            sed -n '80,120p' "$SRC/okay/kara/usb/UsbEdition.java" 2>/dev/null | head -45
-            echo "=== nativeUsbInit call sites ==="
-            grep -rn 'nativeUsbInit' "$SRC/okay" 2>/dev/null | head -6
+            echo "=== JNI method table -> nativeUsbXor disasm ==="
+            python3 - <<'PYE'
+import struct, subprocess
+path = '/tmp/apk/lib/x86_64/libkaraoke.so'
+data = open(path, 'rb').read()
+e_phoff = struct.unpack_from('<Q', data, 32)[0]
+e_phentsize = struct.unpack_from('<H', data, 54)[0]
+e_phnum = struct.unpack_from('<H', data, 56)[0]
+phdrs = []
+for i in range(e_phnum):
+    off = e_phoff + i * e_phentsize
+    p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align = struct.unpack_from('<IIQQQQQQ', data, off)
+    if p_type == 1:
+        phdrs.append((p_offset, p_vaddr, p_filesz))
+def o2v(o):
+    for po, pv, pf in phdrs:
+        if po <= o < po + pf:
+            return pv + (o - po)
+    return None
+def v2o(v):
+    for po, pv, pf in phdrs:
+        if pv <= v < pv + pf:
+            return po + (v - pv)
+    return None
+# .rela.dyn: R_X86_64_RELATIVE(8) -> offset holds addend as value
+e_shoff = struct.unpack_from('<Q', data, 40)[0]
+e_shentsize = struct.unpack_from('<H', data, 58)[0]
+e_shnum = struct.unpack_from('<H', data, 60)[0]
+e_shstrndx = struct.unpack_from('<H', data, 62)[0]
+sho = e_shoff + e_shstrndx * e_shentsize
+strtab_off = struct.unpack_from('<Q', data, sho + 24)[0]
+sections = {}
+rela = []
+for i in range(e_shnum):
+    o = e_shoff + i * e_shentsize
+    name_off, sh_type, sh_flags, sh_addr, sh_offset, sh_size, sh_link, sh_info, sh_addralign, sh_entsize = struct.unpack_from('<IIQQQQIIQQ', data, o)
+    end = data.index(b'\x00', strtab_off + name_off)
+    name = data[strtab_off + name_off:end].decode()
+    sections[name] = (sh_type, sh_offset, sh_size)
+    if name == '.rela.dyn':
+        ro, rs = sh_offset, sh_size
+        for j in range(0, rs, 24):
+            r_offset, r_info, r_addend = struct.unpack_from('<QQq', data, ro + j)
+            if (r_info & 0xffffffff) == 8:
+                rela.append((r_offset, r_addend))
+reloc = dict(rela)
+out = []
+for mname in (b'nativeUsbXor', b'nativeUsbInit'):
+    i = data.find(mname)
+    if i < 0:
+        out.append(mname.decode() + ': STRING NOT FOUND')
+        continue
+    va = o2v(i)
+    hits = [off for off, add in rela if add == va]
+    out.append(f'{mname.decode()}: str_off={hex(i)} vaddr={hex(va)} reloc_slots={[hex(h) for h in hits]}')
+    for L in hits:
+        fn_slot = L + 16
+        fn_va = reloc.get(fn_slot)
+        sig_va = reloc.get(L + 8)
+        sig = None
+        if sig_va:
+            so = v2o(sig_va)
+            if so:
+                sig = data[so:so + 48].split(b'\x00')[0]
+        out.append(f'  entry@ {hex(L)} sig={sig} fn={hex(fn_va) if fn_va else None}')
+        if fn_va and sig and sig.startswith(b'('):
+            r = subprocess.run(['objdump', '-d', '--no-show-raw-insn', '--start-address', hex(fn_va), '--stop-address', hex(fn_va + 0x1a0), path], capture_output=True, text=True)
+            body = [l for l in r.stdout.split('\n') if l.strip()][:60]
+            out.extend(body)
+print('\n'.join(out))
+PYE
+            echo "=== JNI_OnLoad / RegisterNatives strings (fixed greps) ==="
+            grep -abo 'JNI_OnLoad' /tmp/apk/lib/x86_64/libkaraoke.so | head -3
+            grep -abo 'RegisterNatives' /tmp/apk/lib/x86_64/libkaraoke.so | head -3
+            grep -abo 'Java_okay' /tmp/apk/lib/x86_64/libkaraoke.so | head -3
+            echo "=== dynsym head ==="
+            nm -D /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | head -30
           } > /tmp/summary.txt || true
 
           {
             cat /tmp/summary.txt
-            echo "=== nm all symbols (usb/key/xor) ==="
-            nm /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | grep -iE 'usb|xor|key|init' | head -12
-            echo "=== readelf symtab ==="
-            readelf -Ws /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | grep -iE 'usb|xor' | head -8
-            echo "=== nativeUsbXor string offsets + context ==="
-            for f in /tmp/apk/lib/x86_64/libkaraoke.so /tmp/apk/lib/arm64-v8a/libkaraoke.so; do
-              echo "-- $f"
-              grep -abo 'nativeUsbXor\|nativeUsbInit' "$f" 2>/dev/null | head -4
+            echo "=== rodata32 key material recheck (x86_64 + armeabi) ==="
+            for f in /tmp/apk/lib/x86_64/libkaraoke.so /tmp/apk/lib/armeabi-v7a/libkaraoke.so; do
+              off=$(grep -abo 'KARAUSB1' "$f" | head -1 | cut -d: -f1)
+              echo "-- $f KARAUSB1@$off"
+              if [ -n "$off" ]; then
+                dd if="$f" bs=1 skip=$((off + 8)) count=48 2>/dev/null | od -A x -t x1 | head -4
+              fi
             done
-            echo "=== JNI_OnLoad / RegisterNatives presence ==="
-            grep -abo 'JNI_OnLoad\|RegisterNatives' /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | head -4
           } > /tmp/report.txt || true
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
 
