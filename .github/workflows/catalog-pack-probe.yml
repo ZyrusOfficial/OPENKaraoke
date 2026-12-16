@@ -91,19 +91,22 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== de90-e010 pair walk -> signer -> digest -> string ==="
-            objdump -d --no-show-raw-insn --start-address=0xde90 --stop-address=0xe010 \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,95p'
+            echo "=== dfbc-e079 init tail: digest -> (0x10,0x18) ==="
+            objdump -d --no-show-raw-insn --start-address=0xdfbc --stop-address=0xe079 \
+              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,75p'
+            echo "=== sha512 K constants present? ==="
+            objdump -d --no-show-raw-insn /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null \
+              | grep -oE '0x428a2f98[0-9a-f]*' | head -3
           } > /tmp/summary.txt || true
 
           {
             cat /tmp/summary.txt
-            echo "=== 10e40 head (string builder) ==="
-            objdump -d --no-show-raw-insn --start-address=0x10e40 --stop-address=0x10ec8 \
-              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,45p'
-            echo "=== f380 head (sha512 finalize?) ==="
-            objdump -d --no-show-raw-insn --start-address=0xf380 --stop-address=0xf420 \
+            echo "=== 10b70 head (encoder?) ==="
+            objdump -d --no-show-raw-insn --start-address=0x10b70 --stop-address=0x10c10 \
               /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,50p'
+            echo "=== f380 middle f420-f540 ==="
+            objdump -d --no-show-raw-insn --start-address=0xf420 --stop-address=0xf540 \
+              /tmp/apk/lib/x86_64/libkaraoke.so 2>/dev/null | sed -n '7,65p'
           } > /tmp/report.txt || true
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
 
