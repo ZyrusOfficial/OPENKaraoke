@@ -66,14 +66,18 @@ jobs:
           APP_URL: ${{ inputs.url }}
         run: |
           set -euo pipefail
-          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/app.apk "$APP_URL"
+          echo "::notice::ckpt: apk download"
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/app.apk "$APP_URL" || { echo "::error::apk curl failed url=$APP_URL"; exit 22; }
           ls -lh /tmp/app.apk
 
           # jadx decompile
+          echo "::notice::ckpt: jadx api"
           JADX_URL=$(curl -fsSL https://api.github.com/repos/Skylot/jadx/releases/latest \
-            | jq -r '.assets[] | select(.name | test("^jadx-[0-9.]+\\.zip$")) | .browser_download_url' | head -1)
+            | jq -r '.assets[] | select(.name | test("^jadx-[0-9.]+\\.zip$")) | .browser_download_url' | head -1) || true
+          if [ -z "$JADX_URL" ]; then JADX_URL="https://github.com/Skylot/jadx/releases/download/v1.5.0/jadx-1.5.0.zip"; fi
           echo "jadx: $JADX_URL"
-          curl -fL --retry 3 -o /tmp/jadx.zip "$JADX_URL"
+          echo "::notice::ckpt: jadx download $JADX_URL"
+          curl -fL --retry 3 -o /tmp/jadx.zip "$JADX_URL" || { echo "::error::jadx curl failed"; exit 22; }
           unzip -q /tmp/jadx.zip -d /tmp/jadx
           JADX=$(find /tmp/jadx -name jadx -type f | head -1)
           "$JADX" -d /tmp/jadx-out --no-imports /tmp/app.apk >/tmp/jadx.log 2>&1 || { echo "::warning::jadx exited non-zero (output may be partial)"; }
@@ -135,7 +139,7 @@ jobs:
               print(json.dumps(out))
           except Exception as e:
               print('ERR', repr(e))
-                    PYK
+          PYK
           } > /tmp/report.txt || true
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
 
