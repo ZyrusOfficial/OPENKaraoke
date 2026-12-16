@@ -1,0 +1,125 @@
+# One-shot bulk import: download a zip of songs on the runner (the dev
+# sandbox that develops this repo cannot fetch release-asset bytes) and
+# publish it to the `catalog` release, then rebuild index.json.
+#
+# Volume-aware via scripts/prepare_import.py: small zips become one release
+# asset per song (true per-song download URLs). Big zips - KARA-OKAY's USB
+# bundle alone holds 47,000+ songs - become ~25 MB bundle zips plus a
+# catalog-layout.json map, because GitHub's Actions token only allows ~1000
+# API requests per repository per hour: per-file uploads of that scale are
+# impossible, a few dozen bundles are trivial.
+#
+# Dispatch: Actions -> "Catalog import from zip" -> Run workflow.
+name: Catalog import from zip
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "URL of a zip of songs (default: KARA-OKAY USB bundle)"
+        required: true
+        default: https://github.com/PrinceSanguan/KARA-OKAY/releases/download/usb-v1.0.0/Kara-okay-USB-1.0.0.zip
+        type: string
+      max_assets:
+        description: Per-file-asset cap; more songs than this switches to bundled mode
+        required: false
+        default: "900"
+        type: string
+
+permissions:
+  contents: write # upload assets + index; checkout needs read
+
+concurrency:
+  group: catalog-import
+  cancel-in-progress: false
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download and prepare
+        env:
+          IMPORT_URL: ${{ inputs.url }}
+          MAX_ASSETS: ${{ inputs.max_assets }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$MAX_ASSETS" =~ ^[0-9]+$ ]]; then MAX_ASSETS=900; fi
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/import.zip "$IMPORT_URL"
+          ls -lh /tmp/import.zip
+          python3 .github/scripts/prepare_import.py /tmp/import.zip /tmp/staged \
+            --max-flat "$MAX_ASSETS" --source "$IMPORT_URL"
+          echo "::notice::prepare: mode=$(jq -r .mode /tmp/staged/report.json) songs=$(jq -r .stagedCount /tmp/staged/report.json) skipped=$(jq -c .skipped /tmp/staged/report.json)"
+          echo "::notice::samples: $(jq -r '.samples | join(" | ")' /tmp/staged/report.json)"
+          if [ "$(jq -r '.manifests | length' /tmp/staged/report.json)" -gt 0 ]; then
+            echo "::notice::manifests found: $(jq -r '.manifests | join(", ")' /tmp/staged/report.json)"
+          fi
+
+      - name: Publish to the catalog release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAX_ASSETS: ${{ inputs.max_assets }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$MAX_ASSETS" =~ ^[0-9]+$ ]]; then MAX_ASSETS=900; fi
+          MODE=$(jq -r .mode /tmp/staged/report.json)
+          COUNT=$(jq -r .stagedCount /tmp/staged/report.json)
+
+          if ! gh release view catalog >/dev/null 2>&1; then
+            gh release create catalog --target "$GITHUB_SHA" --title "Karaoke catalog" \
+              --notes "Song storage for OPENKaraoke. Assets are named \`Artist - Title.ext\`; the index is index.json."
+          fi
+
+          if [ "$MODE" = "flat" ]; then
+            REMAIN=$(gh api /rate_limit --jq '.resources.core.remaining')
+            BUDGET=$(( REMAIN - 60 ))
+            if [ "$BUDGET" -lt 1 ]; then
+              echo "::error::GitHub API budget too low right now (remaining=$REMAIN) - dispatch again later"
+              exit 1
+            fi
+            CAP=$MAX_ASSETS
+            if [ "$BUDGET" -lt "$CAP" ]; then CAP=$BUDGET; fi
+            gh release view catalog --json assets --jq '.assets[].name' > /tmp/existing.txt || true
+            jq -r --argjson cap "$CAP" '.staged[:$cap][]' /tmp/staged/report.json \
+              | grep -vxF -f /tmp/existing.txt > /tmp/todo.txt || true
+            N=$(wc -l < /tmp/todo.txt)
+            if [ "$N" -gt 0 ]; then
+              sed 's|^|/tmp/staged/files/|' /tmp/todo.txt > /tmp/paths.txt
+              mapfile -t files < /tmp/paths.txt
+              for ((i = 0; i < ${#files[@]}; i += 50)); do
+                gh release upload catalog "${files[@]:i:50}" --clobber
+              done
+            fi
+            gh release view catalog --json assets --jq '.assets[].name' > /tmp/after.txt || true
+            PRESENT=$(grep -cxF -f /tmp/after.txt <(jq -r '.staged[]' /tmp/staged/report.json) || true)
+            if [ "$PRESENT" -lt "$COUNT" ]; then
+              echo "::warning::flat import partial: $PRESENT of $COUNT songs in the release (cap=$CAP, API budget) - dispatch again to continue"
+            else
+              echo "::notice::flat import complete: $PRESENT song asset(s)"
+            fi
+          else
+            shopt -s nullglob
+            bundles=(/tmp/staged/bundles/*.zip)
+            if [ ${#bundles[@]} -eq 0 ]; then
+              echo "::error::prepare produced no bundles"
+              exit 1
+            fi
+            gh release upload catalog "${bundles[@]}" --clobber
+            echo "::notice::bundled import: ${#bundles[@]} bundle(s) covering $COUNT song(s)"
+          fi
+
+          shopt -s nullglob
+          manifests=(/tmp/staged/manifests/*)
+          if [ ${#manifests[@]} -gt 0 ]; then
+            gh release upload catalog "${manifests[@]}" --clobber
+          fi
+          gh release upload catalog /tmp/staged/catalog-layout.json --clobber
+
+          python3 .github/scripts/build_catalog_index.py
+          if [ -f index.json ]; then
+            gh release upload catalog index.json --clobber
+          fi
+          echo "::notice::index.json published with $(jq 'length' index.json) entries"

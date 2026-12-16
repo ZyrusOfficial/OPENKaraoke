@@ -51,6 +51,41 @@ def parse_name(filename: str):
     return base.strip() or filename, None
 
 
+META_ASSETS = {"index.json", "catalog-layout.json"}
+
+
+def fetch_asset(asset: dict):
+    """Download a release asset as bytes (octet-stream); None on failure."""
+    headers = {
+        "Accept": "application/octet-stream",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "openkaraoke-catalog-index",
+    }
+    if TOKEN:
+        headers["Authorization"] = f"Bearer {TOKEN}"
+    try:
+        req = urllib.request.Request(asset["url"], headers=headers)
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return resp.read()
+    except Exception as exc:  # blocked host locally, transient error in CI
+        print(f"warning: could not fetch {asset['name']}: {exc}")
+        return None
+
+
+def load_layout(release: dict):
+    """catalog-layout.json written by prepare_import.py, if published."""
+    for asset in release.get("assets", []):
+        if asset["name"] == "catalog-layout.json":
+            raw = fetch_asset(asset)
+            if raw:
+                try:
+                    return json.loads(raw.decode("utf-8"))
+                except ValueError as exc:
+                    print(f"warning: bad catalog-layout.json: {exc}")
+            return None
+    return None
+
+
 def main() -> int:
     try:
         release = api(f"/repos/{REPO}/releases/tags/{TAG}")
@@ -60,26 +95,53 @@ def main() -> int:
             return 0
         raise
 
+    layout = load_layout(release)
     entries = []
-    for asset in release.get("assets", []):
-        name = asset["name"]
-        if name == "index.json":  # never index the index
-            continue
-        title, artist = parse_name(name)
-        labels = [label.strip() for label in (asset.get("labels") or []) if label.strip()]
-        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-        entries.append(
-            {
-                "id": name,  # asset names are unique within a release
-                "title": title,
-                "artist": artist,
-                "category": labels[0] if labels else None,
-                "file": asset["browser_download_url"],  # public, anonymous, forever
-                "ext": ext,
-                "size": asset["size"],
-                "uploadedAt": asset["created_at"],
-            }
-        )
+
+    if layout and layout.get("mode") == "bundled":
+        # Songs live inside bundle zips; layout maps id -> bundle + member.
+        bundle_urls = {b["name"]: b["url"] for b in layout.get("bundles", [])}
+        for song_id, info in layout.get("members", {}).items():
+            bundle_url = bundle_urls.get(info.get("bundle"))
+            if not bundle_url:
+                continue
+            title, artist = parse_name(song_id)
+            ext = song_id.rsplit(".", 1)[-1].lower() if "." in song_id else ""
+            entries.append(
+                {
+                    "id": song_id,
+                    "title": title,
+                    "artist": artist,
+                    "category": info.get("category"),
+                    "file": bundle_url,  # download the bundle, take .member
+                    "member": song_id,
+                    "ext": ext,
+                    "size": info.get("size", 0),
+                    "uploadedAt": layout.get("importedAt"),
+                }
+            )
+    else:
+        categories = (layout or {}).get("categories") or {}
+        manifests = set((layout or {}).get("manifests") or [])
+        for asset in release.get("assets", []):
+            name = asset["name"]
+            if name in META_ASSETS or name in manifests:  # never index meta
+                continue
+            title, artist = parse_name(name)
+            labels = [label.strip() for label in (asset.get("labels") or []) if label.strip()]
+            ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+            entries.append(
+                {
+                    "id": name,  # asset names are unique within a release
+                    "title": title,
+                    "artist": artist,
+                    "category": categories.get(name) or (labels[0] if labels else None),
+                    "file": asset["browser_download_url"],  # public, anonymous, forever
+                    "ext": ext,
+                    "size": asset["size"],
+                    "uploadedAt": asset["created_at"],
+                }
+            )
 
     entries.sort(key=lambda entry: entry["title"].lower())
     with open("index.json", "w", encoding="utf-8") as out:
