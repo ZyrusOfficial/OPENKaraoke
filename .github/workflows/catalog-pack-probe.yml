@@ -91,20 +91,19 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== readPlain body + corrected MThd matrix ==="
-            echo "--- UsbFormat.readPlain (259-275) ---"
-            sed -n '259,275p' /tmp/jadx-out/sources/okay/kara/usb/UsbFormat.java 2>/dev/null
-            echo "--- UsbPack index parse (140,200) ---"
-            sed -n '140,200p' /tmp/jadx-out/sources/okay/kara/usb/UsbPack.java 2>/dev/null | grep -v Metadata | head -50
+            echo "=== UsbPack.read decompressor + inflate tests ==="
+            echo "--- UsbPack.java 95,138 ---"
+            sed -n '95,138p' /tmp/jadx-out/sources/okay/kara/usb/UsbPack.java 2>/dev/null | grep -v Metadata
+            echo "--- deflate/Inflater/lz refs ---"
+            grep -rn "Inflater\|Deflater\|LZ4\|zlib\|gunzip\|GZIP" /tmp/jadx-out/sources/okay/kara/usb/ 2>/dev/null | grep -v Metadata | head -12
             curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/kz.zip \
               "https://github.com/PrinceSanguan/KARA-OKAY/releases/download/usb-v1.0.0/Kara-okay-USB-1.0.0.zip" \
               || echo "kz curl failed"
             python3 - <<'PYD' 2>&1
-          import struct, zipfile, traceback
+          import struct, zipfile, zlib, traceback
           try:
               M32 = 0xFFFFFFFF
               KEY = bytes.fromhex('cb66f8dba48a131556bc26b5c90cc589960923121195e6bc81e1ee3802178a0e')
-              MTHD = bytes.fromhex('4d546864')
 
               def rotl(x, n): return ((x << n) | (x >> (32 - n))) & M32
               def qr(s, a, b, c, d):
@@ -122,13 +121,6 @@ jobs:
                       qr(w,0,4,8,12); qr(w,1,5,9,13); qr(w,2,6,10,14); qr(w,3,7,11,15)
                       qr(w,0,5,10,15); qr(w,1,6,11,12); qr(w,2,7,8,13); qr(w,3,4,9,14)
                   return struct.pack('<16I', *[(w[i]+st[i]) & M32 for i in range(16)])
-              def xor_range(buf, buf_off, stream_pos, nonce, n):
-                  out = bytearray(n)
-                  for i in range(n):
-                      p = stream_pos + i
-                      k = ks_block(KEY, p >> 6, nonce)[p & 63]
-                      out[i] = buf[buf_off + i] ^ k
-                  return bytes(out)
 
               def decrypt(blob):
                   nonce = struct.unpack_from('<Q', blob, 8)[0]
@@ -149,35 +141,37 @@ jobs:
               names = z.namelist()
               kpa = sorted([n for n in names if n.endswith('.kpak')], key=lambda n: z.getinfo(n).file_size)[0]
               raw = z.read(kpa)
-              N1 = struct.unpack_from('<Q', raw, 8)[0]
               plain = decrypt(raw)
               ln = struct.unpack_from('<H', plain, 16)[0]
-              off, z2, ln0, crc0 = struct.unpack_from('<IIII', plain, 18 + ln)
-              p0 = plain[off:off + ln0]
-              r0 = raw[off:off + ln0]
-              r32 = raw[32 + off:32 + off + ln0]
-              pn = struct.unpack_from('<Q', p0, 0)[0]
-              print('entry off', off, 'len', ln0, 'crc', crc0, 'N1', hex(N1), 'pn', hex(pn))
+              off = struct.unpack_from('<Q', plain, 18 + ln)[0]
+              packed = struct.unpack_from('<I', plain, 18 + ln + 8)[0]
+              size = struct.unpack_from('<I', plain, 18 + ln + 12)[0]
+              payload = plain[off:off + packed]
+              print('entry off', off, 'packed', packed, 'size', size, 'head', payload[:8].hex())
 
-              tests = [
-                  ('plain^ks(N1, stream=off)      ', xor_range(p0, 0, off, N1, 4)),
-                  ('plain^ks(N1, stream=off+32)   ', xor_range(p0, 0, off + 32, N1, 4)),
-                  ('plain^ks(N1, stream=i)        ', xor_range(p0, 0, 0, N1, 4)),
-                  ('raw[off:]^ks(N1, stream=off)  ', xor_range(r0, 0, off, N1, 4)),
-                  ('raw[off:]^ks(N1, stream=off-32)', xor_range(r0, 0, off - 32, N1, 4)),
-                  ('plain^ks(crc, stream=off)     ', xor_range(p0, 0, off, crc0, 4)),
-                  ('plain^ks(crc, stream=i)       ', xor_range(p0, 0, 0, crc0, 4)),
-                  ('raw[off:]^ks(crc, stream=off) ', xor_range(r0, 0, off, crc0, 4)),
-                  ('payload[8:]^ks(pn, stream=0)  ', xor_range(p0, 8, 0, pn, 4)),
-                  ('payload[8:]^ks(pn, stream=8)  ', xor_range(p0, 8, 8, pn, 4)),
-                  ('payload[8:]^ks(pn, stream=off)', xor_range(p0, 8, off, pn, 4)),
-                  ('payload[16:]^ks(pn, stream=0) ', xor_range(p0, 16, 0, pn, 4)),
-                  ('raw[32+off:]^ks(N1, stream=off)', xor_range(r32, 0, off, N1, 4)),
-                  ('raw[32+off:]^ks(pn, stream=off)', xor_range(r32, 0, off, pn, 4)),
-              ]
-              for tag, val in tests:
-                  mark = '  <== MThd!' if val == MTHD else ''
-                  print(f'{tag}: {val.hex()}{mark}')
+              # raw deflate (no header)
+              for wbits, tag in ((-15, 'raw-deflate'), (15, 'zlib'), (31, 'gzip')):
+                  try:
+                      out = zlib.decompress(payload, wbits)
+                      print(tag, 'OK len', len(out), 'head', out[:8].hex(),
+                            'ascii', ''.join(chr(c) if 32 <= c < 127 else '.' for c in out[:16]),
+                            'MATCH-SIZE' if len(out) == size else '')
+                  except Exception as e:
+                      print(tag, 'fail:', str(e)[:60])
+              # incremental raw deflate with expected output size
+              try:
+                  d = zlib.decompressobj(-15)
+                  out = d.decompress(payload, size)
+                  print('raw-deflate bounded:', len(out), out[:8].hex())
+              except Exception as e:
+                  print('raw-deflate bounded fail:', str(e)[:60])
+              # try first-byte skip variants (1-4 byte header)
+              for skip in (1, 2, 4):
+                  try:
+                      out = zlib.decompress(payload[skip:], -15)
+                      print(f'skip{skip} raw-deflate OK len', len(out), out[:4].hex())
+                  except Exception as e:
+                      print(f'skip{skip} fail:', str(e)[:40])
           except Exception:
               traceback.print_exc()
           PYD
