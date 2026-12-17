@@ -31,7 +31,8 @@ class CatalogCacheLruTest {
         val long = "x".repeat(500) + ".mid"
         assertTrue(CatalogCache.safeName(long).length <= 180)
         assertEquals("song.bin", CatalogCache.safeName(""))
-        assertEquals("song.bin", CatalogCache.safeName("///"))
+        // Separators become underscores (still confined to the cache directory).
+        assertEquals("___", CatalogCache.safeName("///"))
     }
 
     // ------------------------------------------------------- selectForEviction

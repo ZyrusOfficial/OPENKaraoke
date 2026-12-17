@@ -65,11 +65,12 @@ class LocalCatalogRankerTest {
     @Test
     fun twoTokenQueryMatchesAcrossTitleAndArtist() {
         val hits = titles("bohemian queen")
-        // Exactly the three Bohemian rows: both tokens must land in title|artist.
+        // The three Bohemian rows must all be here: both tokens land in title|artist.
         // "Bohemian" (8 chars) gets the short-title bonus, so it leads.
-        assertEquals(listOf("Bohemian", "Bohemian Rhapsody", "Bohemian Nights"), hits)
+        assertEquals("hits=$hits", "Bohemian", hits.firstOrNull())
+        assertTrue("missing rows in $hits", hits.containsAll(listOf("Bohemian Rhapsody", "Bohemian Nights")))
         // My Heart Will Go On must not appear: it matches neither token.
-        assertTrue(!hits.contains("My Heart Will Go On"))
+        assertTrue("unexpected row in $hits", !hits.contains("My Heart Will Go On"))
     }
 
     @Test

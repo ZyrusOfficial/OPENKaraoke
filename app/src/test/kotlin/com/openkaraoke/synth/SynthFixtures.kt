@@ -76,7 +76,8 @@ object SynthFixtures {
         val info = list("INFO", ByteArray(0))
 
         val inner = info + sdta + pdta
-        val out = ByteArray(4 + 4 + inner.size)
+        // RIFF(4) + size(4) + "sfbk"(4) + payload
+        val out = ByteArray(4 + 4 + 4 + inner.size)
         "RIFF".toByteArray(Charsets.US_ASCII).copyInto(out, 0)
         le32(4 + inner.size).copyInto(out, 4)
         "sfbk".toByteArray(Charsets.US_ASCII).copyInto(out, 8)

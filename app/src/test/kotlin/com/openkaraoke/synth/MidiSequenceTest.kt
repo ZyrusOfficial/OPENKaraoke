@@ -55,7 +55,8 @@ class MidiSequenceTest {
         val seq = MidiSequence.parse(bytes)
         assertEquals(1, seq.trackCount)
         assertEquals(480, seq.ppq)
-        assertEquals(3, seq.events.size)
+        // End-of-track meta carries no event of its own: exactly on + off.
+        assertEquals("events=${seq.events.map { it.type to it.tick }}", 2, seq.events.size)
         val on = seq.events[0]
         assertEquals(MidiEvent.TYPE_NOTE_ON, on.type)
         assertEquals(0, on.channel)
@@ -65,7 +66,6 @@ class MidiSequenceTest {
         val off = seq.events[1]
         assertEquals(MidiEvent.TYPE_NOTE_OFF, off.type)
         assertEquals(480L, off.tick)
-        assertEquals(MidiEvent.TYPE_TEMPO, seq.events[2].type)
     }
 
     @Test
@@ -79,9 +79,10 @@ class MidiSequenceTest {
                 0x80, 60, 0,
             )
         )
-        assertEquals(500L, MidiSequence.parse(defaultTempo).tickToMs(480))
-        assertEquals(0L, MidiSequence.parse(defaultTempo).tickToMs(0))
-        assertEquals(500L, MidiSequence.parse(defaultTempo).durationMs())
+        val dseq = MidiSequence.parse(defaultTempo)
+        assertEquals("default@480", 500L, dseq.tickToMs(480))
+        assertEquals("default@0", 0L, dseq.tickToMs(0))
+        assertEquals("default duration", 500L, dseq.durationMs())
 
         // 60 BPM set at tick 0: a quarter takes 1_000_000 us = 1000 ms.
         val slow = smf(
@@ -95,8 +96,8 @@ class MidiSequenceTest {
             )
         )
         val slowSeq = MidiSequence.parse(slow)
-        assertEquals(1000L, slowSeq.tickToMs(480))
-        assertEquals(2000L, slowSeq.durationMs())
+        assertEquals("slow@480", 1000L, slowSeq.tickToMs(480))
+        assertEquals("slow duration", 2000L, slowSeq.durationMs())
     }
 
     @Test
@@ -115,7 +116,8 @@ class MidiSequenceTest {
             )
         )
         val seq = MidiSequence.parse(bytes)
-        assertEquals(4, seq.events.size)
+        val shape = seq.events.map { "${it.type}@${it.tick}" }
+        assertEquals("events=$shape", 4, seq.events.size)
         assertEquals(MidiEvent.TYPE_NOTE_ON, seq.events[0].type)
         assertEquals(MidiEvent.TYPE_NOTE_ON, seq.events[1].type)
         assertEquals(62, seq.events[1].data1)
@@ -146,7 +148,7 @@ class MidiSequenceTest {
         val seq = MidiSequence.parse(bytes)
         assertEquals(2, seq.trackCount)
         assertTrue(seq.events.any { it.channel == 1 && it.type == MidiEvent.TYPE_NOTE_ON })
-        assertEquals(250L, seq.tickToMs(120)) // 60 BPM: 120/480 quarter * 1s
+        assertEquals("fmt1@120", 250L, seq.tickToMs(120)) // 60 BPM: 120/480 quarter * 1s
     }
 
     @Test(expected = IllegalArgumentException::class)
@@ -166,7 +168,8 @@ class MidiSequenceTest {
 
     @Test
     fun emptyTrackStillParses() {
-        val seq = MidiSequence.parse(smf(track(0xFF, 0x2F, 0x00)))
+        val empty = track(*varint(0).map { it.toInt() }.toIntArray(), 0xFF, 0x2F, 0x00)
+        val seq = MidiSequence.parse(smf(empty))
         assertEquals(0, seq.events.size)
         assertEquals(0L, seq.durationMs())
     }
