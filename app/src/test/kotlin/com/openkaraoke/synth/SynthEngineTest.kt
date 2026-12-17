@@ -88,6 +88,19 @@ class SynthEngineTest {
     }
 
     @Test
+    fun emptyLoopFallsBackToOneShot() {
+        // GeneralUser GS drum samples carry loopStart == loopEnd (zero-length
+        // loop). The engine must not hang on a degenerate loop: fall back to
+        // one-shot playback, so the ~1.3 ms sample sounds and then dies.
+        val sf = SoundFont.parse(SynthFixtures.buildSf2(loopEndOffset = -64))
+        val eng = SynthEngine(sf, sampleRate)
+        eng.noteOn(0, 60, 100)
+        val block = renderBlock(eng, sampleRate / 10) // 100 ms, sample lasts ~1.3 ms
+        assertTrue("one-shot must sound", peak(block.copyOfRange(0, 1_000)) > 0.01f)
+        assertEquals("voice must die like a one-shot", 0, eng.activeVoices())
+    }
+
+    @Test
     fun velocityZeroActsAsNoteOff() {
         val eng = engine()
         eng.noteOn(0, 60, 100)

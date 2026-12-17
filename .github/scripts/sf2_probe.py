@@ -130,12 +130,16 @@ def check_samples(samples: list, smpl_words: int) -> None:
             fail(f"sample {name!r} ends at {end} > smpl words {smpl_words}")
         if not (4000 <= rate <= 192000):
             fail(f"sample {name!r} has implausible rate {rate}")
-        # GeneralUser GS uses the inclusive-end convention on at least one
-        # sample (loopEnd = end + 1); the engine clamps it, so accept it here.
+        # Real-world conventions the engine already handles: inclusive-end
+        # loops (GeneralUser GS: loopEnd = end + 1 -> clamped) and empty
+        # loops on one-shot drums (loopStart == loopEnd -> engine plays the
+        # sample as a one-shot).
         if le == end + 1:
             notice(f"sample {name!r} loopEnd=end+1 (inclusive-end convention; engine clamps)")
             le = end
-        if not (start <= ls < le <= end):
+        if ls == le:
+            notice(f"sample {name!r} empty loop at {ls} (engine plays one-shot)")
+        if not (start <= ls <= le <= end):
             fail(f"sample {name!r} loop {ls}..{le} outside {start}..{end}")
 
 
