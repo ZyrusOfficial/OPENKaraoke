@@ -643,5 +643,9 @@ jobs:
           print('::notice title=soundfont-provenance::live basic.ksf sha256=' + cur + ' canonical sha256=' + can + ' identical=' + str(cur == can))
           "
           stage "s5 upload basic.ksf + licence"
-          gh release upload catalog /tmp/canonical.sf2#basic.ksf /tmp/GeneralUser-GS.LICENSE.txt#GeneralUser-GS.LICENSE.txt --clobber || { echo "::error title=font-upload::gh release upload failed"; exit 1; }
-          stage "s6 published $(stat -c%s /tmp/canonical.sf2) bytes"
+          cp /tmp/canonical.sf2 /tmp/basic.ksf
+          if ! up=$(gh release upload catalog /tmp/basic.ksf /tmp/GeneralUser-GS.LICENSE.txt --clobber 2>&1); then
+            echo "::error title=font-upload::${up:0:400}"
+            exit 1
+          fi
+          stage "s6 published $(stat -c%s /tmp/basic.ksf) bytes"
