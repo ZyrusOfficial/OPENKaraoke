@@ -10,7 +10,7 @@ Measured on a realistic 47,907-song replica corpus:
 | Format | Raw | Downloaded (gzip) |
 |---|---:|---:|
 | fat `index.json` (pre-v1) | 15.2 MB | ~1,325 KB |
-| **slim v1 + gzip (chosen)** | **2.1 MB** | **~540–590 KB** |
+| **slim v1 + gzip (chosen)** | **2,399,020 B** | **818,213 B (measured, real catalog)** |
 | irreducible title+artist text | 1.4 MB | ~400 KB |
 
 Binary formats (MessagePack/protobuf) were rejected: gzip already eats nearly
@@ -208,14 +208,16 @@ list becomes the bottom section's source, now read through the §3.2 cache.
 
 ## 5. Phase 2 — FluidSynth playback (decision A: in-app synth)
 
-**Gate — soundfont format**: KARA-OKAY ships `classic.ksf` (98.6 MB),
-`basic.ksf` (32.3 MB), `lyrics.kdb`. If they are SF2 (RIFF…sfbk) they load
-in FluidSynth as-is (extension irrelevant); if custom, Phase 2 needs either a
-converter or a free SF2 substitute (e.g. GeneralUser GS). Checked by probe
-mode `usb-info` (dumps magic bytes from the packs) before any integration
-work. These files are currently **not** in the `catalog` release (non-song
-assets were never published) — a follow-up import step publishes whichever
-bank is usable.
+**Gate — soundfont format: PASSED (2026-12-17, probe mode `usb-info`)** —
+the USB manifest declares `kind: "soundfont"` and both `sounds/classic.ksf`
+(98.6 MB) and `sounds/basic.ksf` (32.3 MB) begin with **RIFF** (not
+KARAUSB1/KPAK — they are *loose zip members*, so publishing them needs no
+decryption). RIFF + the "soundfont" kind + KARA-OKAY shipping FluidSynth ⇒
+SF2 (`RIFF….sfbk`); final confirmation is `fluid_synth_sfload` succeeding
+in P2.1. Also found: `lyrics/lyrics.kdb` is a **SQLite** database
+(magic `SQLi`) — P3 lyrics RE starts there. Videos are raw MP4 as expected.
+These files are currently **not** in the `catalog` release — next step is a
+runner-side publish of `sounds/*.ksf` (+ `lyrics.kdb`).
 
 **Synth dependency (researched)**:
 1. `net.volcanomobile:fluidsynth-android` — Maven Central Prefab AAR,
@@ -241,8 +243,9 @@ AAR replaceable.
 
 ## 6. Milestones
 
-- **P1.0** index v1 + gz + meta published, reindex mode, verify updated — DONE
-  when verify passes on the new format.
+- **P1.0** index v1 + gz + meta published, reindex mode, verify updated —
+  **DONE 2026-12-17**: verify PASS 15/15 on the real catalog (run 49991620149),
+  `index.json.gz` = 818,213 B live on the release.
 - **P1.1** `CatalogRepository` (fetch meta → gz → parse → Room snapshot) +
   `LocalCatalogRanker` + golden tests.
 - **P1.2** `SongSearchPanel` two-section UI + bundle/song cache + YouTube
