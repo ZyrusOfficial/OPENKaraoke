@@ -148,7 +148,8 @@ class MidiSequenceTest {
         val seq = MidiSequence.parse(bytes)
         assertEquals(2, seq.trackCount)
         assertTrue(seq.events.any { it.channel == 1 && it.type == MidiEvent.TYPE_NOTE_ON })
-        assertEquals("fmt1@120", 250L, seq.tickToMs(120)) // 60 BPM: 120/480 quarter * 1s
+        // Tempo 500,000 µs per quarter = 120 BPM: 120/480 quarter * 500 ms = 125 ms.
+        assertEquals("fmt1@120", 125L, seq.tickToMs(120))
     }
 
     @Test(expected = IllegalArgumentException::class)
