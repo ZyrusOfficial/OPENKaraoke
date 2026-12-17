@@ -346,7 +346,11 @@ class RoomManager(
     fun showStageMessage(text: String): RoomState = synchronized(lock) {
         val clean = text.trim().take(STAGE_MESSAGE_MAX_CHARS)
         if (clean.isEmpty()) return@synchronized _state.value
-        updateState { copy(stageMessage = clean, stageMessageAtMs = System.currentTimeMillis()) }
+        // Strictly monotonic: two sends in the same millisecond would otherwise
+        // share an atMs, and the first message's delayed clear would blank the
+        // second (the test suite caught exactly that).
+        val atMs = maxOf(System.currentTimeMillis(), _state.value.stageMessageAtMs + 1)
+        updateState { copy(stageMessage = clean, stageMessageAtMs = atMs) }
     }
 
     /**
