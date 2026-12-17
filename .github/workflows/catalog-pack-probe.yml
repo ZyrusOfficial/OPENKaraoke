@@ -621,6 +621,8 @@ jobs:
       # it as basic.ksf (the URL the app already uses) plus its licence.
       - name: Verify and publish the GeneralUser GS soundfont
         if: ${{ inputs.mode == 'font' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           stage() { echo "::notice title=font-stage::$1"; }
