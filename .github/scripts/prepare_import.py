@@ -39,6 +39,8 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
+import kara_usb
+
 # Song-ish formats the OPENKaraoke catalog can index. Soundfonts, images,
 # lyrics sidecars, docs and the bundled APK are intentionally not songs.
 SONG_EXT = {
@@ -79,6 +81,25 @@ def unique_name(base: str, taken: set) -> str:
     return base
 
 
+def kpak_flat(entry_path: str) -> str:
+    """Rewrite a KPAK member path for the catalog.
+
+    KARA-OKAY stores `Category/ID - Title - Artist.ext` (song numbers are
+    deliberately not indexed). Emit `Category/Artist - Title.ext` so the
+    catalog's `Artist - Title` parser gets the right fields.
+    """
+    p = PurePosixPath(entry_path)
+    stem = p.stem
+    m = re.match(r"^\d+\s*-\s*(.*)$", stem)
+    body = m.group(1) if m else stem
+    if " - " in body:
+        title, artist = body.rsplit(" - ", 1)
+        stem = f"{artist} - {title}"
+    else:
+        stem = body
+    return str(p.with_name(f"{stem}{p.suffix}"))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("zip_path")
@@ -101,16 +122,18 @@ def main() -> int:
     manifests_seen = set()
     packs = {"scanned": 0, "unpacked": 0, "opaqueCount": 0, "opaque": []}
 
-    def stage(z: zipfile.ZipFile, info: zipfile.ZipInfo, rel: PurePosixPath) -> None:
+    def stage_bytes(data: bytes, rel: PurePosixPath) -> None:
         ext = rel.suffix.lower()
         if ext not in SONG_EXT:
             skipped[ext or "(no-ext)"] += 1
             return
-        data = z.read(info)
         category = rel.parts[-2] if len(rel.parts) > 1 else None
         name = unique_name(rel.name, taken)
         (files_dir / name).write_bytes(data)
         staged[name] = {"size": len(data), "category": category}
+
+    def stage(z: zipfile.ZipFile, info: zipfile.ZipInfo, rel: PurePosixPath) -> None:
+        stage_bytes(z.read(info), rel)
 
     def harvest(z: zipfile.ZipFile, depth: int) -> None:
         raw = []
@@ -184,12 +207,36 @@ def main() -> int:
                         harvest(nested, depth + 1)
                     packs["unpacked"] += 1
                 else:
-                    skipped[f"{ext}-opaque"] += 1
-                    packs["opaqueCount"] += 1
-                    if len(packs["opaque"]) < 10:
-                        packs["opaque"].append(
-                            {"name": info.filename, "magic": data[:4].hex()}
-                        )
+                    kara_handled = False
+                    if data[:8] == kara_usb.MAGIC:
+                        try:
+                            kplain = kara_usb.decrypt_file(data)
+                        except Exception:  # noqa: BLE001 - count as opaque below
+                            kplain = None
+                        if kplain is not None and kplain[:4] == b"KPAK":
+                            try:
+                                entries = kara_usb.kpak_entries(kplain)
+                            except Exception:  # noqa: BLE001
+                                entries = None
+                            if entries is not None:
+                                kara_handled = True
+                                packs["unpacked"] += 1
+                                base = rel.parent
+                                for epath, edata in entries:
+                                    stage_bytes(edata, base / kpak_flat(epath))
+                        elif kplain is not None and kplain.startswith(b'{"karaUsb"'):
+                            kara_handled = True
+                            if "kara-index.json" not in manifests_seen:
+                                manifests_seen.add("kara-index.json")
+                                manifests.append("kara-index.json")
+                                (manifests_dir / "kara-index.json").write_bytes(kplain)
+                    if not kara_handled:
+                        skipped[f"{ext}-opaque"] += 1
+                        packs["opaqueCount"] += 1
+                        if len(packs["opaque"]) < 10:
+                            packs["opaque"].append(
+                                {"name": info.filename, "magic": data[:4].hex()}
+                            )
                 continue
 
             stage(z, info, rel)
@@ -301,6 +348,11 @@ def main() -> int:
         "maxFlat": args.max_flat,
     }
     (out / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+    # Complete human-readable song list, published alongside the catalog.
+    with (out / "songlist.txt").open("w", encoding="utf-8") as fh:
+        for name in order:
+            cat = staged[name].get("category")
+            fh.write(f"{cat} | {name}\n" if cat else f"{name}\n")
     print(
         f"prepared {len(staged)} song(s) in {mode} mode "
         f"({len(bundles)} bundle(s), {packs['unpacked']}/{packs['scanned']} pack(s) unpacked, "

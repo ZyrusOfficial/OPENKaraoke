@@ -50,6 +50,8 @@ jobs:
           if ! [[ "$MAX_ASSETS" =~ ^[0-9]+$ ]]; then MAX_ASSETS=900; fi
           curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/import.zip "$IMPORT_URL"
           ls -lh /tmp/import.zip
+          # KARA-OKAY packs are ChaCha20-encrypted; OpenSSL-backed crypto for speed.
+          python3 -m pip install --quiet cryptography
           python3 .github/scripts/prepare_import.py /tmp/import.zip /tmp/staged \
             --max-flat "$MAX_ASSETS" --source "$IMPORT_URL"
           echo "::notice::prepare: mode=$(jq -r .mode /tmp/staged/report.json) songs=$(jq -r .stagedCount /tmp/staged/report.json) skipped=$(jq -c .skipped /tmp/staged/report.json)"
@@ -118,6 +120,10 @@ jobs:
             gh release upload catalog "${manifests[@]}" --clobber
           fi
           gh release upload catalog /tmp/staged/catalog-layout.json --clobber
+          if [ -f /tmp/staged/songlist.txt ]; then
+            gh release upload catalog /tmp/staged/songlist.txt --clobber
+            echo "::notice::songlist.txt published ($(wc -l < /tmp/staged/songlist.txt) lines)"
+          fi
 
           python3 .github/scripts/build_catalog_index.py
           if [ -f index.json ]; then

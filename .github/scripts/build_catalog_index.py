@@ -144,8 +144,9 @@ def main() -> int:
             )
 
     entries.sort(key=lambda entry: entry["title"].lower())
+    # Compact: at 47k+ entries pretty-printing doubles the file for no benefit.
     with open("index.json", "w", encoding="utf-8") as out:
-        json.dump(entries, out, ensure_ascii=False, indent=2)
+        json.dump(entries, out, ensure_ascii=False, separators=(",", ":"))
     print(f"indexed {len(entries)} file(s) -> index.json")
     return 0
 
