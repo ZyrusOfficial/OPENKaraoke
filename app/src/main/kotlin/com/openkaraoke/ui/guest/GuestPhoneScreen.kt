@@ -735,8 +735,6 @@ private fun RoomTab(
     }
 }
 
-/** What is on right now, or an honest empty state. */
-@Composable
 /**
  * Type a line for the TV: "Happy birthday!" lands on the stage for ~8 seconds
  * (KARA-OKAY's message-to-the-screen, same phone-to-stage model).
@@ -770,6 +768,8 @@ private fun StageMessageComposer(onSend: (String) -> Unit) {
     }
 }
 
+/** What is on right now, or an honest empty state. */
+@Composable
 private fun NowPlayingCard(roomState: RoomState) {
     Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
         val song = roomState.currentSong
