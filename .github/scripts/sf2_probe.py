@@ -122,7 +122,7 @@ def check_pdta(pdta: dict[str, bytes]) -> dict:
     return {"presets": presets, "samples": samples, "melodic": melodic, "kits": kits}
 
 
-def check_samples(samples: list, smpl_words: int) -> None:
+def check_samples(samples: list, smpl_words: int, brief: bool = False) -> None:
     for name, start, end, ls, le, rate in samples[:-1]:  # terminal EOS has zeros
         if end <= start:
             fail(f"sample {name!r} has end<=start ({start}..{end})")
@@ -135,17 +135,20 @@ def check_samples(samples: list, smpl_words: int) -> None:
         # loops on one-shot drums (loopStart == loopEnd -> engine plays the
         # sample as a one-shot).
         if le == end + 1:
-            notice(f"sample {name!r} loopEnd=end+1 (inclusive-end convention; engine clamps)")
+            if not brief:
+                notice(f"sample {name!r} loopEnd=end+1 (inclusive-end convention; engine clamps)")
             le = end
-        if ls == le:
+        if ls == le and not brief:
             notice(f"sample {name!r} empty loop at {ls} (engine plays one-shot)")
         if not (start <= ls <= le <= end):
             fail(f"sample {name!r} loop {ls}..{le} outside {start}..{end}")
 
 
 def main(argv: list[str]) -> int:
-    path = argv[1]
-    expect_sha = argv[2] if len(argv) > 2 else None
+    args = [a for a in argv[1:] if a != "--brief"]
+    brief = "--brief" in argv[1:]
+    path = args[0]
+    expect_sha = args[1] if len(args) > 1 else None
     data = open(path, "rb").read()
     sha = hashlib.sha256(data).hexdigest()
     notice(f"{path.split('/')[-1]} size={len(data)} sha256={sha}")
@@ -165,7 +168,7 @@ def main(argv: list[str]) -> int:
     pdta = subchunks(lists["pdta"])
     seen_order = [k for k in PDR_ORDER if k in pdta]
     res = check_pdta(pdta)
-    check_samples(res["samples"], smpl_words)
+    check_samples(res["samples"], smpl_words, brief=brief)
 
     notice(
         f"OK sf2 v{version[0]}.{version[1]:02d} presets={len(res['presets']) - 1} "

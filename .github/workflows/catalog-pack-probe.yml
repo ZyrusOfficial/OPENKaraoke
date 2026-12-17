@@ -623,30 +623,25 @@ jobs:
         if: ${{ inputs.mode == 'font' }}
         run: |
           set -euo pipefail
+          stage() { echo "::notice title=font-stage::$1"; }
           CANON="https://github.com/andre-motta/rusty-claw/releases/download/soundfont-generaluser-gs-2.0.3/GeneralUser-GS.sf2"
           LIC="https://github.com/andre-motta/rusty-claw/releases/download/soundfont-generaluser-gs-2.0.3/GeneralUser-GS-LICENSE.txt"
           EXPECT="9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe"
+          stage "s1 download canonical + licence"
           curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/canonical.sf2 "$CANON"
           curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/GeneralUser-GS.LICENSE.txt "$LIC"
-          # Gate: hash + structure must both hold before anything is published.
-          python3 .github/scripts/sf2_probe.py /tmp/canonical.sf2 "$EXPECT"
-          # Provenance: what does the app currently download?
-          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
-            -o /tmp/current.ksf \
-            https://github.com/ZyrusOfficial/OPENKaraoke/releases/download/catalog/basic.ksf || true
-          if [ -s /tmp/current.ksf ]; then
-            python3 .github/scripts/sf2_probe.py /tmp/current.ksf || \
-              echo "::warning title=soundfont-provenance::live basic.ksf failed the structure check (will be replaced)"
-            python3 - <<'PY'
+          stage "s2 gate canonical (sha + structure)"
+          python3 .github/scripts/sf2_probe.py /tmp/canonical.sf2 "$EXPECT" --brief
+          stage "s3 fetch + probe live basic.ksf"
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/current.ksf https://github.com/ZyrusOfficial/OPENKaraoke/releases/download/catalog/basic.ksf
+          python3 .github/scripts/sf2_probe.py /tmp/current.ksf --brief
+          stage "s4 provenance compare"
+          python3 -c "
           import hashlib
           cur = hashlib.sha256(open('/tmp/current.ksf', 'rb').read()).hexdigest()
           can = hashlib.sha256(open('/tmp/canonical.sf2', 'rb').read()).hexdigest()
-          print(f"::notice title=soundfont-provenance::live basic.ksf sha256={cur} "
-                f"canonical GeneralUser-GS.sf2 sha256={can} identical={cur == can}")
-          PY
-          fi
-          gh release upload catalog \
-            /tmp/canonical.sf2#basic.ksf \
-            /tmp/GeneralUser-GS.LICENSE.txt#GeneralUser-GS.LICENSE.txt \
-            --clobber
-          echo "::notice::published basic.ksf ($(stat -c%s /tmp/canonical.sf2) bytes) + licence to the catalog release"
+          print('::notice title=soundfont-provenance::live basic.ksf sha256=' + cur + ' canonical sha256=' + can + ' identical=' + str(cur == can))
+          "
+          stage "s5 upload basic.ksf + licence"
+          gh release upload catalog /tmp/canonical.sf2#basic.ksf /tmp/GeneralUser-GS.LICENSE.txt#GeneralUser-GS.LICENSE.txt --clobber || { echo "::error title=font-upload::gh release upload failed"; exit 1; }
+          stage "s6 published $(stat -c%s /tmp/canonical.sf2) bytes"
