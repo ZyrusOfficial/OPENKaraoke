@@ -18,7 +18,7 @@ class LocalCatalogRankerTest {
                 """"s":[["Takipsilim","Tarkan",1,1000,"mid"],["Taki Psilim","Some Cover Band",1,900,"mid"],""" +
                 """["Bohemian Rhapsody","Queen",1,2000,"mid"],["Bohemian","Queen",1,700,"mid"],""" +
                 """["My Heart Will Go On","Celine Dion",1,1500,"mid"],["Yellow","Coldplay",1,800,"mid"],""" +
-                """["Takip","Nobody",1,600,"mid"],["Bohemian Nights","Other Artist",1,500,"mid"]]}"""
+                """["Takip","Nobody",1,600,"mid"],["Bohemian Nights","Queen",1,500,"mid"]]}"""
             ).toByteArray()
     )
 
