@@ -123,7 +123,6 @@ def check_pdta(pdta: dict[str, bytes]) -> dict:
 
 
 def check_samples(samples: list, smpl_words: int) -> None:
-    smpl_bytes = smpl_words * 2
     for name, start, end, ls, le, rate in samples[:-1]:  # terminal EOS has zeros
         if end <= start:
             fail(f"sample {name!r} has end<=start ({start}..{end})")
@@ -131,6 +130,11 @@ def check_samples(samples: list, smpl_words: int) -> None:
             fail(f"sample {name!r} ends at {end} > smpl words {smpl_words}")
         if not (4000 <= rate <= 192000):
             fail(f"sample {name!r} has implausible rate {rate}")
+        # GeneralUser GS uses the inclusive-end convention on at least one
+        # sample (loopEnd = end + 1); the engine clamps it, so accept it here.
+        if le == end + 1:
+            notice(f"sample {name!r} loopEnd=end+1 (inclusive-end convention; engine clamps)")
+            le = end
         if not (start <= ls < le <= end):
             fail(f"sample {name!r} loop {ls}..{le} outside {start}..{end}")
 

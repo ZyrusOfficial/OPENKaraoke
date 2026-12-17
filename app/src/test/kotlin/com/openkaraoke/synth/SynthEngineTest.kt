@@ -73,6 +73,21 @@ class SynthEngineTest {
     }
 
     @Test
+    fun loopEndPastDeclaredEndIsClamped() {
+        // GeneralUser GS declares loopEnd = end + 1 on some samples; the sample
+        // fills the whole smpl chunk here, so an unclamped loop reads one word
+        // past the buffer and sampleAt() throws IndexOutOfBoundsException.
+        val sf = SoundFont.parse(SynthFixtures.buildSf2(loopEndOffset = 1))
+        val eng = SynthEngine(sf, sampleRate)
+        eng.noteOn(0, 60, 100)
+        val block = renderBlock(eng, sampleRate / 10)
+        assertTrue("voice must survive the extended loop", eng.activeVoices() > 0)
+        val lastFrames = block.copyOfRange(block.size - 800, block.size)
+        assertTrue("clamped loop should keep sounding", peak(lastFrames) > 0.01f)
+        assertTrue("output stays bounded", peak(block) <= 1f)
+    }
+
+    @Test
     fun velocityZeroActsAsNoteOff() {
         val eng = engine()
         eng.noteOn(0, 60, 100)

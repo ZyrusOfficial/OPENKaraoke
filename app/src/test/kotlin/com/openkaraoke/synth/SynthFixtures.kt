@@ -24,6 +24,7 @@ object SynthFixtures {
         sampleRate: Int = SAMPLE_RATE,
         originalKey: Int = ORIGINAL_KEY,
         sampleModes: Int = 1, // 1 = continuous loop
+        loopEndOffset: Int = 0, // >0 mimics GeneralUser GS: loopEnd = end + 1
     ): ByteBuffer {
         // ---- sdta/smpl ----
         val smplBody = ByteArray(sampleWords.size * 2)
@@ -63,7 +64,7 @@ object SynthFixtures {
         val shdr = chunk(
             "shdr",
             record20("square") +
-                le32(0) + le32(sampleWords.size) + le32(0) + le32(sampleWords.size) +
+                le32(0) + le32(sampleWords.size) + le32(0) + le32(sampleWords.size + loopEndOffset) +
                 le32(sampleRate) +
                 byteArrayOf(originalKey.toByte(), 0) + le16(0) + le16(1) +
                 record20("EOS") +

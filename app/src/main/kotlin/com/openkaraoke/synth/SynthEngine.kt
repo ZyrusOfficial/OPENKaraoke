@@ -194,9 +194,16 @@ class SynthEngine(
         v.velocityAmp = velAmp
         v.startWord = z.sample.start
         v.endWord = z.sample.end
-        v.startLoop = z.sample.startLoop
-        v.endLoop = z.sample.endLoop
-        v.loopMode = z.sampleMode
+        // GeneralUser GS ships loopEnd = end + 1 on some samples (inclusive-end
+        // convention); clamp so interpolation never indexes past the declared
+        // sample end - sampleAt() is an absolute buffer read and would throw.
+        v.startLoop = z.sample.startLoop.coerceAtLeast(v.startWord).coerceAtMost(v.endWord)
+        v.endLoop = z.sample.endLoop.coerceAtLeast(v.startLoop).coerceAtMost(v.endWord)
+        v.loopMode = if (z.sampleMode != LOOP_NONE && v.endLoop <= v.startLoop) {
+            LOOP_NONE // degenerate loop: play as a one-shot instead of hanging
+        } else {
+            z.sampleMode
+        }
         v.exclusiveClass = z.exclusiveClass
         v.stage = if (z.delaySec > 0f) STAGE_DELAY else STAGE_ATTACK
         v.envLevel = 0.0
