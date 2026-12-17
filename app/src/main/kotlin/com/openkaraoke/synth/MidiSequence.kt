@@ -154,14 +154,28 @@ class MidiSequence(
 
         fun u8(): Int {
             if (pos >= b.size) throw IllegalArgumentException("MIDI truncated")
-            return b[pos].toInt() and 0xFF
+            val v = b[pos].toInt() and 0xFF
+            pos++
+            return v
         }
 
         fun back() { pos-- }
 
-        fun u16(): Int = (u8() shl 8) or u8()
+        // Explicit locals: the wire order is left-to-right by definition, and
+        // reading it as four statements makes that unarguable.
+        fun u16(): Int {
+            val hi = u8()
+            val lo = u8()
+            return (hi shl 8) or lo
+        }
 
-        fun u32(): Int = (u8() shl 24) or (u8() shl 16) or (u8() shl 8) or u8()
+        fun u32(): Int {
+            val b1 = u8()
+            val b2 = u8()
+            val b3 = u8()
+            val b4 = u8()
+            return (b1 shl 24) or (b2 shl 16) or (b3 shl 8) or b4
+        }
 
         fun skip(n: Int) {
             if (n < 0 || pos + n > b.size) throw IllegalArgumentException("MIDI skip out of bounds")
