@@ -170,8 +170,44 @@ fun TvScreen(
                             .padding(18.dp)
                     )
                 }
+
+                // ------------------------------------------------------------------
+                // Layer 5: a guest's message to the stage ("Happy birthday!").
+                // Top-centre so it never fights the QR corner or the status strip;
+                // fades out when the host's delayed clear lands.
+                // ------------------------------------------------------------------
+                AnimatedVisibility(
+                    visible = roomState.stageMessage.isNotBlank(),
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 26.dp, start = 48.dp, end = 48.dp)
+                ) {
+                    StageMessageBanner(roomState.stageMessage)
+                }
             }
         }
+    }
+}
+
+/** A guest's one-liner, floating over whatever the stage is showing. */
+@Composable
+private fun StageMessageBanner(text: String) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = Color(0xD91B1230),
+        border = BorderStroke(1.dp, StagePalette.Gold)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleMedium.copy(fontSize = 26.sp),
+            color = Color.White,
+            textAlign = TextAlign.Center,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 28.dp, vertical = 14.dp)
+        )
     }
 }
 

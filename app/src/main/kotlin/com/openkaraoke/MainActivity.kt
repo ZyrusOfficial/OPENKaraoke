@@ -95,6 +95,7 @@ import com.openkaraoke.youtube.YouTubeApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -257,6 +258,9 @@ class MainActivity : ComponentActivity() {
      * spends YouTube quota, so it — and only it — is rate-limited per client.
      */
     private val searchLastAtMs = ConcurrentHashMap<String, Long>()
+
+    /** Pending delayed clear of the current stage message (one at a time). */
+    private var stageMessageClearJob: Job? = null
 
     // Mic state (Guest)
     private var isMicOn by mutableStateOf(false)
@@ -784,6 +788,9 @@ class MainActivity : ComponentActivity() {
                                 AppContainer.setMasterUsesOwnKeys(this, enabled)
                             },
                             onKickGuest = { targetId, name -> confirmKick(targetId, name) },
+                            onSendMessage = { text ->
+                                guestClient?.send(ClientToHost.ShowMessage(guestId, text))
+                            },
                             onOpenMasterControl = { showMasterSheet = true },
                             onRequestNext = {
                                 guestClient?.send(ClientToHost.NextRequest(guestId))
@@ -1206,6 +1213,21 @@ class MainActivity : ComponentActivity() {
             is ClientToHost.MicToggle -> {
                 val guestId = server?.sessions?.guestIdFor(clientId) ?: return
                 broadcastState(rm.setMicState(guestId, message.isOn))
+            }
+
+            is ClientToHost.ShowMessage -> {
+                // Any guest may post to the stage; the host's screen shows it
+                // for a few seconds, then the delayed clear retracts it (and
+                // only it - a newer message posted meanwhile survives).
+                if (message.text.isBlank()) return
+                val state = rm.showStageMessage(message.text)
+                broadcastState(state)
+                stageMessageClearJob?.cancel()
+                val postedAtMs = state.stageMessageAtMs
+                stageMessageClearJob = lifecycleScope.launch {
+                    delay(STAGE_MESSAGE_VISIBLE_MS)
+                    broadcastState(rm.clearStageMessage(postedAtMs))
+                }
             }
 
             is ClientToHost.SearchSongs -> {
@@ -2196,6 +2218,9 @@ class MainActivity : ComponentActivity() {
 
         /** One SearchSongs per socket per this interval — quota is the scarce resource. */
         private const val SEARCH_MIN_INTERVAL_MS = 1_500L
+
+        /** How long a guest's stage message stays on the TV. */
+        private const val STAGE_MESSAGE_VISIBLE_MS = 8_000L
 
         /** How often the master-control TTL sweep runs while hosting. */
         private const val MASTER_TTL_SWEEP_MS = 60_000L

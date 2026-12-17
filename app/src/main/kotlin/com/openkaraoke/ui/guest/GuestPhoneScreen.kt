@@ -46,6 +46,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -70,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import com.openkaraoke.model.QueueItem
 import com.openkaraoke.model.RoomState
 import com.openkaraoke.model.Song
+import com.openkaraoke.room.RoomManager
 import com.openkaraoke.ui.components.DetailRow
 import com.openkaraoke.ui.components.Hairline
 import com.openkaraoke.ui.components.QrBadge
@@ -137,6 +139,8 @@ fun GuestPhoneScreen(
     onToggleMasterUsesOwnKeys: (Boolean) -> Unit = {},
     /** Master-only: remove a guest from the room. */
     onKickGuest: (guestId: String, name: String) -> Unit = { _, _ -> },
+    /** Post a one-liner to the TV stage (shown ~8 seconds, then cleared). */
+    onSendMessage: (String) -> Unit = {},
     onRequestNext: () -> Unit = {},
     onSearchSongs: (String) -> Unit = {},
     onAddSong: (Song) -> Unit = {},
@@ -260,6 +264,7 @@ fun GuestPhoneScreen(
                             onVolumeChanged = onVolumeChanged,
                             onOpenMasterControl = onOpenMasterControl,
                             onKickGuest = onKickGuest,
+                            onSendMessage = onSendMessage,
                             onLeaveRoom = onLeaveRoom
                         )
                     }
@@ -637,6 +642,7 @@ private fun RoomTab(
     onVolumeChanged: (Float) -> Unit,
     onOpenMasterControl: () -> Unit,
     onKickGuest: (guestId: String, name: String) -> Unit,
+    onSendMessage: (String) -> Unit,
     onLeaveRoom: () -> Unit,
 ) {
     /*
@@ -668,6 +674,10 @@ private fun RoomTab(
                 onVolumeChanged = onVolumeChanged,
                 onOpenMasterControl = onOpenMasterControl
             )
+        }
+
+        item(key = "stage-message") {
+            StageMessageComposer(onSend = onSendMessage)
         }
 
         item(key = "members-label") {
@@ -727,6 +737,39 @@ private fun RoomTab(
 
 /** What is on right now, or an honest empty state. */
 @Composable
+/**
+ * Type a line for the TV: "Happy birthday!" lands on the stage for ~8 seconds
+ * (KARA-OKAY's message-to-the-screen, same phone-to-stage model).
+ */
+@Composable
+private fun StageMessageComposer(onSend: (String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.sm)
+    ) {
+        OutlinedTextField(
+            value = text,
+            onValueChange = { if (it.length <= RoomManager.STAGE_MESSAGE_MAX_CHARS) text = it },
+            placeholder = { Text("Message for the screen") },
+            singleLine = true,
+            modifier = Modifier.weight(1f)
+        )
+        Button(
+            onClick = {
+                val message = text.trim()
+                if (message.isNotEmpty()) {
+                    onSend(message)
+                    text = ""
+                }
+            },
+            enabled = text.isNotBlank()
+        ) {
+            Text("Send")
+        }
+    }
+}
+
 private fun NowPlayingCard(roomState: RoomState) {
     Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
         val song = roomState.currentSong
