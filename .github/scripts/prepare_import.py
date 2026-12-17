@@ -94,7 +94,9 @@ def kpak_flat(entry_path: str) -> str:
     body = m.group(1) if m else stem
     if " - " in body:
         title, artist = body.rsplit(" - ", 1)
-        stem = f"{artist} - {title}"
+        title, artist = title.strip(), artist.strip()
+        # Some entries have a trailing empty artist ("Title - ") - keep the title alone.
+        stem = f"{artist} - {title}" if artist else (title or body)
     else:
         stem = body
     return str(p.with_name(f"{stem}{p.suffix}"))
