@@ -91,12 +91,12 @@ jobs:
           clean() { awk 'length($0) < 500' "$1"; }
 
           {
-            echo "=== full pack inventory + exact song count ==="
+            echo "=== kpak_flat offender audit ==="
             curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/kz.zip \
               "https://github.com/PrinceSanguan/KARA-OKAY/releases/download/usb-v1.0.0/Kara-okay-USB-1.0.0.zip" \
               || echo "kz curl failed"
             python3 - <<'PYD' 2>&1
-          import struct, zipfile, json, traceback, sys, collections
+          import struct, zipfile, json, traceback, sys, re, collections
           try:
               try:
                   from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
@@ -104,79 +104,74 @@ jobs:
                   import subprocess
                   subprocess.run([sys.executable, '-m', 'pip', 'install', '--quiet', 'cryptography'], check=True)
                   from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
-
               KEY = bytes.fromhex('cb66f8dba48a131556bc26b5c90cc589960923121195e6bc81e1ee3802178a0e')
-
               def decrypt_file(data):
                   nonce = struct.unpack_from('<Q', data, 8)[0]
                   plen = struct.unpack_from('<Q', data, 16)[0]
-                  iv = struct.pack('<QQ', 0, nonce)
-                  enc = Cipher(algorithms.ChaCha20(KEY, iv), mode=None).encryptor()
+                  enc = Cipher(algorithms.ChaCha20(KEY, struct.pack('<QQ', 0, nonce)), mode=None).encryptor()
                   return enc.update(data[32:32 + plen])
-
+              def kpak_flat(entry_path):
+                  parts = entry_path.split('/')
+                  stem = parts[-1]
+                  if '.' in stem:
+                      base, ext = stem.rsplit('.', 1)
+                      ext = '.' + ext
+                  else:
+                      base, ext = stem, ''
+                  m = re.match(r'^\d+\s*-\s*(.*)$', base)
+                  body = m.group(1) if m else base
+                  if ' - ' in body:
+                      title, artist = body.rsplit(' - ', 1)
+                      base = f'{artist} - {title}'
+                  else:
+                      base = body
+                  return '/'.join(parts[:-1] + [base + ext])
               z = zipfile.ZipFile('/tmp/kz.zip')
               names = z.namelist()
               by_base = {n.rsplit('/', 1)[-1]: n for n in names}
               def zpath(key):
-                  if key in names:
-                      return key
-                  base = key.rsplit('/', 1)[-1]
-                  if base in by_base:
-                      return by_base[base]
-                  cands = [n for n in names if n.endswith('/' + key)]
-                  if len(cands) == 1:
-                      return cands[0]
-                  raise KeyError(key)
+                  if key in names: return key
+                  b = key.rsplit('/', 1)[-1]
+                  if b in by_base: return by_base[b]
+                  c = [n for n in names if n.endswith('/' + key)]
+                  return c[0]
               man = json.loads(decrypt_file(z.read(zpath('index.kdat'))))
-              song_packs = [it for it in man['items'] if it['kind'] == 'songs']
-              others = [it for it in man['items'] if it['kind'] != 'songs']
-              print('manifest: items', len(man['items']), '| song packs', len(song_packs), '| version', man.get('version'), '| built', man.get('built'))
-              for it in others:
-                  print('non-song:', it['kind'], it.get('key'), it.get('bytes'), 'bytes')
-              exts = collections.Counter()
-              cat_totals = collections.Counter()
+              packs = [it for it in man['items'] if it['kind'] == 'songs']
+              bad = 0
               total = 0
-              pack_lines = []
-              smallest = None
-              for it in song_packs:
-                  raw = z.read(zpath(it['key']))
-                  plain = decrypt_file(raw)
-                  assert plain[:4] == b'KPAK', it['key']
+              examples = []
+              raw_weird = []
+              pat = collections.Counter()
+              for it in packs:
+                  plain = decrypt_file(z.read(zpath(it['key'])))
                   ver, count, tbl = struct.unpack_from('<III', plain, 4)
                   p = 16
-                  first = None
                   for i in range(count):
                       (n,) = struct.unpack_from('<H', plain, p)
                       path = plain[p + 2:p + 2 + n].decode('utf-8', 'replace')
-                      if i == 0:
-                          first = path
-                      exts[path.rsplit('.', 1)[-1].lower() if '.' in path else '(none)'] += 1
                       p += 2 + n + 16
-                  assert p == 16 + tbl, it['key']
-                  total += count
-                  cat = it.get('category', '?')
-                  cat_totals[cat] += count
-                  short = (first or '')[:46]
-                  pack_lines.append(f"{it['name']} | {cat} | {count} | {short}")
-                  if smallest is None or count < smallest[1]:
-                      smallest = (it, count)
-              print('--- PACKS: name | category | songs | first entry ---')
-              for l in pack_lines:
-                  print(l)
-              print('--- BY CATEGORY ---')
-              for c, n in cat_totals.most_common():
-                  print(f'{c}: {n}')
-              print('EXTENSIONS:', dict(exts))
-              print('TOTAL SONGS:', total)
-              it, count = smallest
-              plain = decrypt_file(z.read(zpath(it['key'])))
-              ver, count, tbl = struct.unpack_from('<III', plain, 4)
-              p = 16
-              print(f'--- ALL {count} ENTRIES OF SMALLEST PACK {it["name"]} ---')
-              for i in range(count):
-                  (n,) = struct.unpack_from('<H', plain, p)
-                  print(plain[p + 2:p + 2 + n].decode('utf-8', 'replace'))
-                  p += 2 + n + 16
+                      total += 1
+                      flat = kpak_flat(path)
+                      fname = flat.rsplit('/', 1)[-1]
+                      if fname.startswith(' - ') or fname.startswith('- ') or fname.startswith(' .'):
+                          bad += 1
+                          if len(examples) < 14:
+                              examples.append(f'RAW[{path}] -> FLAT[{fname}]')
+                          stem = path.rsplit('/', 1)[-1]
+                          if ' -  - ' in stem: pat['double-dash'] += 1
+                          elif stem.startswith(' - '): pat['leading-dash'] += 1
+                          elif re.match(r'^\d+\s*-\s*- ', stem): pat['id-then-dash'] += 1
+                          else: pat['other'] += 1
+                      # also track raw stems that never match ID pattern and have no artist sep
+                      if len(raw_weird) < 6 and not re.match(r'^\d+\s*-\s*', path.rsplit('/', 1)[-1]):
+                          raw_weird.append(path)
+              print('total entries:', total, '| bad flats:', bad, '| patterns:', dict(pat))
+              print('--- offender examples (raw -> flat) ---')
+              for e in examples:
+                  print(e)
+              print('--- raw paths not matching ID pattern (first 6) ---')
+              for r in raw_weird:
+                  print(r)
           except Exception:
               traceback.print_exc()
           PYD
