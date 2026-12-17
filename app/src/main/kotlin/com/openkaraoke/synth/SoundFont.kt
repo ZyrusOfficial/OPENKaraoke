@@ -184,10 +184,13 @@ class SoundFont private constructor(
          * buffer (a duplicate is windowed, so [src] itself is untouched).
          */
         private fun window(src: ByteBuffer, pos: Int, len: Int): ByteBuffer {
-            val dup: java.nio.Buffer = src.duplicate()
-            dup.position(pos)
-            dup.limit(pos + len)
-            return dup.slice() as ByteBuffer
+            val dup = src.duplicate()
+            // Buffer-typed alias for position/limit (covariant overrides are API 34);
+            // slice() must stay on the ByteBuffer receiver — Buffer#slice is also API 34.
+            val view: java.nio.Buffer = dup
+            view.position(pos)
+            view.limit(pos + len)
+            return dup.slice()
         }
 
         /** Parses an SF2 (whatever the file extension - .ksf, .sf2, ...). */
