@@ -51,8 +51,13 @@ class LocalSongRefTest {
 
     @Test
     fun songExtensionMirrorsIsLocal() {
-        val local = Song(videoId = LocalSongRef.encode("https://e.org/x.zip", "a.mid"), title = "A")
-        val remote = Song(videoId = "dQw4w9WgXcQ", title = "B")
+        val local = Song(
+            videoId = LocalSongRef.encode("https://e.org/x.zip", "a.mid"),
+            title = "A",
+            channel = "",
+            thumbnailUrl = "",
+        )
+        val remote = Song(videoId = "dQw4w9WgXcQ", title = "B", channel = "", thumbnailUrl = "")
         assertTrue(local.isLocalCatalogSong())
         assertFalse(remote.isLocalCatalogSong())
     }
