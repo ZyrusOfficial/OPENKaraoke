@@ -201,9 +201,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/bundles /tmp/meta
+          echo "::notice::verify: downloading meta assets"
           gh release download catalog -R "$GITHUB_REPOSITORY" \
-            -p 'index.json' -p 'catalog-layout.json' -p 'songlist.txt' -p 'kara-index.json' -D /tmp/meta
-          gh release download catalog -R "$GITHUB_REPOSITORY" -p '*.zip' -D /tmp/bundles
+            -p 'index.json' -p 'catalog-layout.json' -p 'songlist.txt' -p 'kara-index.json' -D /tmp/meta \
+            2>&1 || { echo "::error::meta download failed"; exit 1; }
+          echo "::notice::verify: downloading bundles"
+          gh release download catalog -R "$GITHUB_REPOSITORY" -p '*.zip' -D /tmp/bundles \
+            2>&1 || { echo "::error::bundle download failed"; exit 1; }
           {
             echo "=== downloads ==="
             echo "meta: $(ls /tmp/meta | tr '\n' ' ')"
@@ -212,14 +216,15 @@ jobs:
           {
             cat /tmp/summary.txt
             python3 - <<'PYD' 2>&1
-          import json, os, zipfile
+          import json, os, zipfile, traceback
+          def out(lines):
+              print(chr(10).join(lines))
           try:
               layout = json.load(open('/tmp/meta/catalog-layout.json'))
               index = json.load(open('/tmp/meta/index.json'))
               songlines = open('/tmp/meta/songlist.txt', encoding='utf-8').read().splitlines()
           except Exception as e:
-              print('VERIFY RESULT: FAIL')
-              print('meta load error:', e)
+              out(['VERIFY RESULT: FAIL', 'meta load error: %s' % e])
               raise SystemExit(0)
 
           lines = []
@@ -234,7 +239,6 @@ jobs:
               hlen = int.from_bytes(b[4:8], 'big')
               if hlen < 6:
                   return False, 'bad hlen %d' % hlen
-              ntrk = int.from_bytes(b[10:12], 'big')
               pos = 8 + hlen
               chunks = 0
               while pos + 8 <= len(b):
@@ -249,110 +253,120 @@ jobs:
                   return False, 'walk ended %d != %d' % (pos, len(b))
               if chunks == 0:
                   return False, 'no tracks'
-              if ntrk not in (0, chunks) and chunks < 1:
-                  return False, 'track count %d vs %d' % (ntrk, chunks)
               return True, 'tracks=%d' % chunks
 
-          want_zips = {b['name'] for b in bundles}
-          zip_names = set(os.listdir('/tmp/bundles'))
-          if want_zips != zip_names:
-              errors.append('zip set mismatch: missing=%s extra=%s' % (
-                  sorted(want_zips - zip_names)[:5], sorted(zip_names - want_zips)[:5]))
+          try:
+              want_zips = {b['name'] for b in bundles}
+              zip_names = set(os.listdir('/tmp/bundles'))
+              if want_zips != zip_names:
+                  errors.append('zip set mismatch: missing=%s extra=%s' % (
+                      sorted(want_zips - zip_names)[:5], sorted(zip_names - want_zips)[:5]))
 
-          total_members = 0
-          total_bytes = 0
-          seen = set()
-          mid_ok = 0
-          mid_bad = []
-          struct_checked = 0
-          struct_bad = []
-          zero = []
-          size_bad = []
-          bundle_err = []
-          idx_members = set()
-          idx_bad_files = 0
+              total_members = 0
+              total_bytes = 0
+              seen = set()
+              mid_ok = 0
+              mid_bad = []
+              struct_checked = 0
+              struct_bad = []
+              zero = []
+              size_bad = []
+              bundle_err = []
+              idx_members = set()
+              idx_bad_files = 0
 
-          for e in index:
-              idx_members.add(e.get('member'))
-              if e.get('file', '').rsplit('/', 1)[-1] not in want_zips:
-                  idx_bad_files += 1
+              for e in index:
+                  idx_members.add(e.get('member'))
+                  if e.get('file', '').rsplit('/', 1)[-1] not in want_zips:
+                      idx_bad_files += 1
 
-          sample_every = 100
-          i = 0
-          for b in sorted(bundles):
-              path = '/tmp/bundles/' + b['name']
-              try:
-                  zf = zipfile.ZipFile(path)
-              except Exception as ex:
-                  bundle_err.append('%s: open fail %s' % (b['name'], ex))
-                  continue
-              with zf:
-                  bad = zf.testzip()
-                  if bad:
-                      bundle_err.append('%s: CRC fail %s' % (b['name'], bad))
-                  names_in_zip = set(zf.namelist())
-                  want = {m for m, info in members.items() if info.get('bundle') == b['name']}
-                  if names_in_zip != want:
-                      bundle_err.append('%s: membership miss=%d extra=%d e.g.%s %s' % (
-                          b['name'], len(want - names_in_zip), len(names_in_zip - want),
-                          sorted(want - names_in_zip)[:2], sorted(names_in_zip - want)[:2]))
-                  for info in zf.infolist():
-                      i += 1
-                      total_members += 1
-                      total_bytes += info.file_size
-                      seen.add(info.filename)
-                      if info.file_size == 0:
-                          zero.append('%s:%s' % (b['name'], info.filename))
-                      exp = members.get(info.filename, {}).get('size')
-                      if exp is not None and exp != info.file_size:
-                          size_bad.append('%s: zip=%d layout=%d' % (info.filename, info.file_size, exp))
-                      with zf.open(info) as fh:
-                          head = fh.read(8)
-                      if info.filename.endswith('.mid'):
-                          if head[:4] == b'MThd':
-                              mid_ok += 1
-                          elif len(mid_bad) < 10:
-                              mid_bad.append('%s: %s' % (info.filename, head[:4].hex()))
-                      else:
-                          if head[4:8] != b'ftyp' and len(mid_bad) < 10:
-                              mid_bad.append('%s: %s' % (info.filename, head.hex()))
-                      if i % sample_every == 0 and info.filename.endswith('.mid'):
-                          data = zf.read(info)
-                          ok, why = midi_struct_ok(data)
-                          struct_checked += 1
-                          if not ok and len(struct_bad) < 10:
-                              struct_bad.append('%s: %s' % (info.filename, why))
-                          elif len(set(data[:2048])) < 20 and len(struct_bad) < 10:
-                              struct_bad.append('%s: low-entropy head' % info.filename)
+              sample_every = 100
+              i = 0
+              for b in sorted(bundles):
+                  path = '/tmp/bundles/' + b['name']
+                  try:
+                      zf = zipfile.ZipFile(path)
+                  except Exception as ex:
+                      bundle_err.append('%s: open fail %s' % (b['name'], ex))
+                      continue
+                  with zf:
+                      try:
+                          bad = zf.testzip()
+                          if bad:
+                              bundle_err.append('%s: CRC fail %s' % (b['name'], bad))
+                      except Exception as ex:
+                          bundle_err.append('%s: testzip fail %s' % (b['name'], ex))
+                      names_in_zip = set(zf.namelist())
+                      want = {m for m, info in members.items() if info.get('bundle') == b['name']}
+                      if names_in_zip != want:
+                          bundle_err.append('%s: membership miss=%d extra=%d e.g.%s %s' % (
+                              b['name'], len(want - names_in_zip), len(names_in_zip - want),
+                              sorted(want - names_in_zip)[:2], sorted(names_in_zip - want)[:2]))
+                      for info in zf.infolist():
+                          i += 1
+                          total_members += 1
+                          total_bytes += info.file_size
+                          seen.add(info.filename)
+                          if info.file_size == 0:
+                              zero.append('%s:%s' % (b['name'], info.filename))
+                          exp = members.get(info.filename, {}).get('size')
+                          if exp is not None and exp != info.file_size:
+                              size_bad.append('%s: zip=%d layout=%d' % (info.filename, info.file_size, exp))
+                          try:
+                              with zf.open(info) as fh:
+                                  head = fh.read(8)
+                              if info.filename.endswith('.mid'):
+                                  if head[:4] == b'MThd':
+                                      mid_ok += 1
+                                  elif len(mid_bad) < 10:
+                                      mid_bad.append('%s: %s' % (info.filename, head[:4].hex()))
+                              else:
+                                  if head[4:8] != b'ftyp' and len(mid_bad) < 10:
+                                      mid_bad.append('%s: %s' % (info.filename, head.hex()))
+                              if i % sample_every == 0 and info.filename.endswith('.mid'):
+                                  data = zf.read(info)
+                                  ok, why = midi_struct_ok(data)
+                                  struct_checked += 1
+                                  if not ok and len(struct_bad) < 10:
+                                      struct_bad.append('%s: %s' % (info.filename, why))
+                                  elif len(set(data[:2048])) < 20 and len(struct_bad) < 10:
+                                      struct_bad.append('%s: low-entropy head' % info.filename)
+                          except Exception as ex:
+                              if len(mid_bad) < 10:
+                                  mid_bad.append('%s: read fail %s' % (info.filename, ex))
 
-          sl_names = {ln.split(' | ', 1)[-1] for ln in songlines}
-          checks = [
-              ('mode==bundled', mode == 'bundled'),
-              ('layout members == zip union', seen == set(members)),
-              ('index members == layout members', idx_members == set(members)),
-              ('songlist names == layout members', sl_names == set(members)),
-              ('member count == index count == %d' % len(members),
-               total_members == len(members) == len(index)),
-              ('all index file URLs point at real bundles', idx_bad_files == 0),
-              ('no zero-byte members', not zero),
-              ('all sizes match layout', not size_bad),
-              ('all MIDI/mp4 magic valid (mid=%d)' % mid_ok, not mid_bad),
-              ('full MIDI structure samples=%d' % struct_checked, not struct_bad),
-              ('all bundles pass CRC + membership', not bundle_err),
-          ]
-          passed = all(ok for _, ok in checks)
-          lines.append('VERIFY RESULT: ' + ('PASS' if passed else 'FAIL'))
-          lines.append('bundles=%d members=%d member_bytes=%d index=%d songlist=%d' % (
-              len(bundles), total_members, total_bytes, len(index), len(songlines)))
-          for name, ok in checks:
-              lines.append('%s %s' % ('OK  ' if ok else 'FAIL', name))
-          for label, lst in (('BUNDLE', bundle_err), ('MAGIC', mid_bad), ('STRUCT', struct_bad),
-                             ('ZERO', zero), ('SIZE', size_bad)):
-              for item in lst[:8]:
-                  lines.append('%s: %s' % (label, item))
-          print(chr(10).join(lines))
+              sl_names = {ln.split(' | ', 1)[-1] for ln in songlines}
+              checks = [
+                  ('mode==bundled', mode == 'bundled'),
+                  ('layout members == zip union', seen == set(members)),
+                  ('index members == layout members', idx_members == set(members)),
+                  ('songlist names == layout members', sl_names == set(members)),
+                  ('member count == index count == %d' % len(members),
+                   total_members == len(members) == len(index)),
+                  ('all index file URLs point at real bundles', idx_bad_files == 0),
+                  ('no zero-byte members', not zero),
+                  ('all sizes match layout', not size_bad),
+                  ('all MIDI/mp4 magic valid (mid=%d)' % mid_ok, not mid_bad),
+                  ('full MIDI structure samples=%d' % struct_checked, not struct_bad),
+                  ('all bundles pass CRC + membership', not bundle_err),
+                  ('no zip-set errors', not errors),
+              ]
+              passed = all(ok for _, ok in checks)
+              lines.append('VERIFY RESULT: ' + ('PASS' if passed else 'FAIL'))
+              lines.append('bundles=%d members=%d member_bytes=%d index=%d songlist=%d' % (
+                  len(bundles), total_members, total_bytes, len(index), len(songlines)))
+              for name, ok in checks:
+                  lines.append('%s %s' % ('OK  ' if ok else 'FAIL', name))
+              for label, lst in (('BUNDLE', bundle_err), ('MAGIC', mid_bad), ('STRUCT', struct_bad),
+                                 ('ZERO', zero), ('SIZE', size_bad), ('ERROR', errors)):
+                  for item in lst[:8]:
+                      lines.append('%s: %s' % (label, item))
+          except Exception:
+              lines = ['VERIFY RESULT: FAIL', 'unhandled: ' + traceback.format_exc().replace(chr(10), ' // ')]
+          out(lines)
 
           PYD
+            echo "python-exit=$?"
             echo "=== done ==="
           } > /tmp/report.txt
           head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
@@ -364,3 +378,4 @@ jobs:
               print(f"::notice::app part {i // step}: {data[i:i + step]}")
           PY
           cat /tmp/notices.txt
+          grep -q 'VERIFY RESULT: PASS' /tmp/report.txt
