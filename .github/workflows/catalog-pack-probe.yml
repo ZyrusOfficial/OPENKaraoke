@@ -20,7 +20,7 @@ on:
         default: https://github.com/PrinceSanguan/KARA-OKAY/releases/download/usb-v1.0.0/Kara-okay-USB-1.0.0.zip
         type: string
       mode:
-        description: "pack = probe zip containers; app = decompile an APK; verify = validate every song in the catalog release; reindex = rebuild index assets from layout; usb-info = dump soundfont/kdb magic from USB packs; assets = publish sounds/*.ksf + lyrics/lyrics.kdb to the catalog release"
+        description: "pack = probe zip containers; app = decompile an APK; verify = validate every song in the catalog release; reindex = rebuild index assets from layout; usb-info = dump soundfont/kdb magic from USB packs; assets = publish sounds/*.ksf + lyrics/lyrics.kdb to the catalog release; lyricprobe = scan catalog MIDI members for lyric events + dump lyrics.kdb schema"
         required: false
         default: pack
         type: choice
@@ -31,6 +31,7 @@ on:
           - reindex
           - usb-info
           - assets
+          - lyricprobe
 
 permissions:
   contents: write # reindex uploads index assets; other modes only read
@@ -597,3 +598,16 @@ jobs:
             /tmp/assets/lyrics.kdb \
             --clobber
           echo "::notice::assets published: $(ls -l /tmp/assets | tr '\n' ' ')"
+
+      - name: Probe lyric events and lyrics.kdb schema
+        if: ${{ inputs.mode == 'lyricprobe' }}
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
+            -o /tmp/01_OPM.zip \
+            https://github.com/ZyrusOfficial/OPENKaraoke/releases/download/catalog/01_OPM.zip
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
+            -o /tmp/lyrics.kdb \
+            https://github.com/ZyrusOfficial/OPENKaraoke/releases/download/catalog/lyrics.kdb
+          ls -lh /tmp/01_OPM.zip /tmp/lyrics.kdb
+          python3 .github/scripts/lyric_probe.py /tmp/01_OPM.zip /tmp/lyrics.kdb
