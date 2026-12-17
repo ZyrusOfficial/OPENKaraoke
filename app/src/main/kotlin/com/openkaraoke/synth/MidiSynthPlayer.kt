@@ -42,7 +42,8 @@ class MidiSynthPlayer(private val sampleRate: Int = 48_000) {
     @Volatile private var volume = 1f
     @Volatile private var pendingSeekMs = -1L
     private var eventIdx = 0
-    private var framesRendered = 0L
+    // The stage reads this from the main thread to wipe lyrics at 10 Hz.
+    @Volatile private var framesRendered = 0L
 
     val isPlaying: Boolean get() = playing && !paused
 

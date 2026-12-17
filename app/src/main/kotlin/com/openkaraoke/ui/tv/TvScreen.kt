@@ -22,6 +22,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -30,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import com.openkaraoke.catalog.LocalSongRef
 import com.openkaraoke.model.RoomState
 import com.openkaraoke.model.Song
+import com.openkaraoke.synth.LyricsTimeline
 import com.openkaraoke.ui.components.QrBadge
 import com.openkaraoke.ui.theme.StagePalette
 import com.openkaraoke.ui.theme.TvTheme
@@ -59,7 +62,11 @@ fun TvScreen(
     onVideoError: (String) -> Unit = {},
     onSongUnplayable: (String) -> Unit = {},
     /** Force the status strip visible (host preview / diagnostics). */
-    forceStatusVisible: Boolean = false
+    forceStatusVisible: Boolean = false,
+    /** Lyrics for the current local song; null = title card instead. */
+    lyrics: LyricsTimeline? = null,
+    /** Playback clock for the lyric wipe (updates ~10x per second). */
+    lyricsPositionMs: Long = 0L
 ) {
     val hostIp = roomState.hostIp.ifBlank { "0.0.0.0" }
     // The token in the query string is what makes a second host on the same Wi-Fi
@@ -98,7 +105,12 @@ fun TvScreen(
                             detail = videoError
                         )
 
-                        isLocalSong -> TitleCardStage(currentSong, fromCatalog = true)
+                        isLocalSong ->
+                            if (lyrics != null) {
+                                LyricsStage(currentSong, lyrics, lyricsPositionMs)
+                            } else {
+                                TitleCardStage(currentSong, fromCatalog = true)
+                            }
 
                         enablePlayer && !roomState.playbackFailed -> YouTubePlayerView(
                             videoId = currentSong.videoId,
@@ -388,6 +400,114 @@ private fun TitleCardStage(song: Song, fromCatalog: Boolean = false) {
             }
         }
     }
+}
+
+/**
+ * The karaoke stage for catalog songs: lyrics wipe on as they are sung -
+ * grey (not yet) -> yellow (singing now) -> white (done), the classic
+ * videoke wipe, driven purely by the playback clock (see [LyricsTimeline]).
+ */
+@Composable
+private fun LyricsStage(song: Song, timeline: LyricsTimeline, posMs: Long) {
+    val lines = timeline.lines
+    val idx = timeline.lineIndexAt(posMs)
+    // idx -1 = intro/outro: the first line waits in grey until it starts.
+    val current: com.openkaraoke.synth.LyricLine? = if (idx >= 0) {
+        lines.getOrNull(idx)
+    } else {
+        lines.firstOrNull()
+    }
+    val nextLine = if (idx >= 0) lines.getOrNull(idx + 1) else lines.getOrNull(1)
+    val prevLine = if (idx >= 1) lines.getOrNull(idx - 1) else null
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.linearGradient(listOf(Color(0xFF12061A), Color(0xFF07070B)))
+            )
+            .padding(40.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = song.title,
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 24.sp),
+                color = Color.White.copy(alpha = 0.75f),
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(28.dp))
+
+            if (current != null) {
+                val sung = timeline.sungEnd(current, posMs)
+                val wipe = timeline.wipeEnd(current, posMs)
+                Text(
+                    text = buildAnnotatedString {
+                        append(current.text)
+                        addStyle(SpanStyle(color = Color.White), 0, sung)
+                        addStyle(SpanStyle(color = LyricsStageColors.WipeHead), sung, wipe)
+                        addStyle(SpanStyle(color = LyricsStageColors.Idle), wipe, current.text.length)
+                    },
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontSize = 46.sp,
+                        lineHeight = 58.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+            if (prevLine != null) {
+                Text(
+                    text = prevLine.text,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 22.sp),
+                    color = LyricsStageColors.Idle.copy(alpha = 0.55f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+            if (nextLine != null) {
+                Text(
+                    text = nextLine.text,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 24.sp),
+                    color = LyricsStageColors.Idle,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+            if (song.channel.isNotBlank()) {
+                Text(
+                    text = song.channel,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 20.sp),
+                    color = StagePalette.TextSecondary,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+            Text(
+                text = "From your catalog",
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp),
+                color = StagePalette.Emerald,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+private object LyricsStageColors {
+    /** The wipe head: the syllable currently being sung. */
+    val WipeHead = Color(0xFFFFEE58)
+
+    /** Not reached yet (also the intro preview of the first line). */
+    val Idle = Color(0xFF8A8A93)
 }
 
 /** A dead song holds the stage with an explanation instead of a black rectangle. */

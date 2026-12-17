@@ -2,6 +2,8 @@ package com.openkaraoke.catalog
 
 import android.content.Context
 import com.openkaraoke.model.Song
+import com.openkaraoke.synth.Lyrics
+import com.openkaraoke.synth.LyricsTimeline
 import com.openkaraoke.synth.MidiSequence
 import com.openkaraoke.synth.MidiSynthPlayer
 import com.openkaraoke.synth.SoundFont
@@ -9,6 +11,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -61,6 +66,20 @@ class LocalCatalogPlayer(context: Context) {
     private var soundFontMap: ByteBuffer? = null
     private var soundFontRaf: RandomAccessFile? = null
 
+    /**
+     * Lines for the stage's colour-wiping display, rebuilt whenever a song
+     * finishes loading; null when the song has no lyric metas.
+     */
+    private val _lyrics = MutableStateFlow<LyricsTimeline?>(null)
+    val lyrics: StateFlow<LyricsTimeline?> = _lyrics
+
+    /**
+     * Render-clock position at ~10 Hz. The stage composable collects this to
+     * advance the wipe - a plain lambda would be stale across recompositions.
+     */
+    private val _positionMs = MutableStateFlow(0L)
+    val positionMs: StateFlow<Long> = _positionMs
+
     init {
         synth.listener = object : MidiSynthPlayer.Listener {
             override fun onEnded() {
@@ -70,6 +89,14 @@ class LocalCatalogPlayer(context: Context) {
 
             override fun onFailed(reason: String) {
                 failedCallback?.invoke(reason)
+            }
+        }
+        // Position ticker: cheap (one volatile read + a flow write) and only
+        // meaningful while a song is loaded; zeroed when nothing is pointed at.
+        scope.launch {
+            while (true) {
+                _positionMs.value = if (currentVideoId == null) 0L else synth.positionMs()
+                delay(100)
             }
         }
     }
@@ -134,6 +161,7 @@ class LocalCatalogPlayer(context: Context) {
         synth.stop()
         loadedVideoId = null
         loadingVideoId = null
+        _lyrics.value = null
     }
 
     private fun startLoadPlay(ref: LocalSongRef) {
@@ -145,7 +173,13 @@ class LocalCatalogPlayer(context: Context) {
                 // All disk/network work off the main thread; the callbacks below
                 // resume on Main because the scope is Main.immediate.
                 kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    if (!ref.member.endsWith(".mid", ignoreCase = true)) {
+                    // .mid/.midi/.kar are all Standard MIDI Files - same parser,
+                    // same synth (the catalog ships all three). Compressed audio
+                    // (.mp3/.m4a/.ogg) still needs a decoder this app does not have.
+                    val lower = ref.member.lowercase()
+                    val isSmf = lower.endsWith(".mid") || lower.endsWith(".midi") ||
+                        lower.endsWith(".kar")
+                    if (!isSmf) {
                         throw IllegalStateException(
                             "local video playback is not available yet (" +
                                 ref.member.substringAfterLast('.') + ")"
@@ -169,6 +203,12 @@ class LocalCatalogPlayer(context: Context) {
             if (!synth.load(sf, seq)) {
                 failedCallback?.invoke("empty MIDI sequence")
                 return@launch
+            }
+            _lyrics.value = if (seq.lyrics.isEmpty()) {
+                null
+            } else {
+                Lyrics.build(seq.lyrics, seq::tickToMs, seq.durationMs())
+                    .takeIf { it.lines.isNotEmpty() }
             }
             loadedVideoId = videoId
             if (desiredPlaying) synth.play()

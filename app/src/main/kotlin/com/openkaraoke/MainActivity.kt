@@ -79,6 +79,7 @@ import com.openkaraoke.security.MasterControl
 import com.openkaraoke.security.MasterSearchPolicy
 import com.openkaraoke.security.PinStore
 import com.openkaraoke.security.PinVault
+import com.openkaraoke.synth.LyricsTimeline
 import com.openkaraoke.ui.components.Tone
 import com.openkaraoke.ui.security.MasterControlScreen
 import com.openkaraoke.ui.security.PinOnboardingScreen
@@ -94,6 +95,7 @@ import com.openkaraoke.youtube.YouTubeApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
@@ -1415,7 +1417,9 @@ class MainActivity : ComponentActivity() {
                     val state = AppContainer.getRoomManager().skipOrNext(RoomState.ADVANCE_SONG_ENDED)
                     broadcastState(state)
                     noteAdvance(state)
-                }
+                },
+                lyricsFlow = localCatalogPlayer.lyrics,
+                positionFlow = localCatalogPlayer.positionMs
             ).apply { show() }
             Log.i(TAG, "TvPresentation shown on display ${display.displayId}")
         } catch (e: WindowManager.InvalidDisplayException) {
@@ -2312,7 +2316,11 @@ class TvPresentation(
     private val outerActivity: ComponentActivity,
     display: Display,
     private val roomStateFlow: StateFlow<RoomState>,
-    private val onVideoEnded: () -> Unit
+    private val onVideoEnded: () -> Unit,
+    /** Lyrics of the current local catalog song (null = title card). */
+    private val lyricsFlow: StateFlow<LyricsTimeline?> = MutableStateFlow(null),
+    /** Playback clock for the lyric wipe. */
+    private val positionFlow: StateFlow<Long> = MutableStateFlow(0L)
 ) : Presentation(outerActivity, display) {
 
     private var composeView: ComposeView? = null
@@ -2351,11 +2359,15 @@ class TvPresentation(
             setViewTreeViewModelStoreOwner(outerActivity)
             setContent {
                 val roomState by roomStateFlow.collectAsState()
+                val lyrics by lyricsFlow.collectAsState()
+                val lyricsPositionMs by positionFlow.collectAsState()
                 TvScreen(
                     roomState = roomState,
                     showQr = roomState.qrVisible,
                     enablePlayer = true,
-                    onVideoEnded = onVideoEnded
+                    onVideoEnded = onVideoEnded,
+                    lyrics = lyrics,
+                    lyricsPositionMs = lyricsPositionMs
                 )
             }
         }

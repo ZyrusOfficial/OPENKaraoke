@@ -8,12 +8,16 @@ package com.openkaraoke.synth
  * are already resolved (running status applied, note-on vel 0 rewritten to
  * note-off) so the synth engine never looks at wire encoding again.
  *
+ * [lyrics] carries the karaoke line/syllable metas (0x05, plus 0x01 from tick
+ * 1 on) for the stage's colour-wiping display - see [Lyrics.build].
+ *
  * Pure Kotlin - unit tested on the JVM with byte fixtures built in-test.
  */
 class MidiSequence(
     val events: List<MidiEvent>,
     val ppq: Int,
     val trackCount: Int,
+    val lyrics: List<LyricEvent> = emptyList(),
 ) {
     /** Highest event tick (end of musical content). */
     val lastTick: Long = events.maxOfOrNull { it.tick } ?: 0L
@@ -74,12 +78,13 @@ class MidiSequence(
             r.skip(hlen - 6)
 
             val events = ArrayList<MidiEvent>(4096)
+            val lyrics = ArrayList<LyricEvent>(1024)
             var tracksSeen = 0
             while (r.remaining() >= 8 && tracksSeen < ntrks) {
                 val chunk = r.u32()
                 val clen = r.u32()
                 if (chunk == 0x4D54726B) { // MTrk
-                    parseTrack(r, clen, events)
+                    parseTrack(r, clen, events, lyrics)
                     tracksSeen++
                 } else {
                     r.skip(clen) // unknown chunk, skip (spec allows)
@@ -87,12 +92,19 @@ class MidiSequence(
             }
             if (tracksSeen == 0) throw IllegalArgumentException("no MTrk chunks found")
             // Stable sort: same-tick events keep file order (note-off before note-on
-            // on equal ticks is preserved as written by the sequencer).
+            // on equal ticks is preserved as written by the sequencer). Lyric metas
+            // rely on the same property: a "\r" break keeps its place before the
+            // syllable written at the same tick.
             val sorted = events.sortedBy { it.tick }
-            return MidiSequence(sorted, division, tracksSeen)
+            return MidiSequence(sorted, division, tracksSeen, lyrics.sortedBy { it.tick })
         }
 
-        private fun parseTrack(r: Reader, length: Int, out: MutableList<MidiEvent>) {
+        private fun parseTrack(
+            r: Reader,
+            length: Int,
+            out: MutableList<MidiEvent>,
+            lyrics: MutableList<LyricEvent>,
+        ) {
             val end = r.pos + length
             var tick = 0L
             var running = 0
@@ -119,6 +131,10 @@ class MidiSequence(
                                 out.add(MidiEvent(tick, MidiEvent.TYPE_TEMPO, 0, us, 0))
                             }
                             0x2F -> r.skip(len) // end of track
+                            // Karaoke lyrics: 0x05 (Lyric) always; 0x01 (Text) only
+                            // after tick 0 - at tick 0 it is the sequence name.
+                            0x05 -> addLyric(lyrics, tick, r, len)
+                            0x01 -> if (tick > 0) addLyric(lyrics, tick, r, len) else r.skip(len)
                             else -> r.skip(len)
                         }
                     }
@@ -143,6 +159,21 @@ class MidiSequence(
                 }
             }
             if (r.pos != end) throw IllegalArgumentException("track length mismatch")
+        }
+
+        /** Read a lyric meta payload, decode it, and keep it unless it is empty. */
+        private fun addLyric(
+            out: MutableList<LyricEvent>,
+            tick: Long,
+            r: Reader,
+            len: Int,
+        ) {
+            val raw = ByteArray(len)
+            for (i in 0 until len) raw[i] = r.u8().toByte()
+            // Strip only NULs (writers pad with them); spaces are content - the
+            // trailing space of a syllable is what separates words on screen.
+            val text = String(raw, Charsets.UTF_8).trim('\u0000')
+            if (text.isNotEmpty()) out.add(LyricEvent(tick, text))
         }
     }
 

@@ -38,6 +38,16 @@ class MidiSequenceTest {
         return header + tracks.fold(byteArrayOf()) { acc, t -> acc + t }
     }
 
+    /** A meta event: delta + 0xFF + type + length + UTF-8 payload. */
+    private fun meta(delta: Int, type: Int, text: String): ByteArray {
+        val payload = text.toByteArray(Charsets.UTF_8)
+        return varint(delta) + byteArrayOf(0xFF.toByte(), type.toByte()) +
+            varint(payload.size) + payload
+    }
+
+    private fun rawTrack(body: ByteArray): ByteArray =
+        "MTrk".toByteArray(Charsets.US_ASCII) + u32(body.size) + body
+
     // -------------------------------------------------------------- tests
 
     @Test
@@ -173,5 +183,34 @@ class MidiSequenceTest {
         val seq = MidiSequence.parse(smf(empty))
         assertEquals(0, seq.events.size)
         assertEquals(0L, seq.durationMs())
+    }
+
+    @Test
+    fun extractsLyricEvents() {
+        // Track/sequence names are not lyrics: 0x03 never counts, and 0x01 at
+        // tick 0 is the sequence name. From tick 1 on, 0x01 is lyric text
+        // (some .kar writers use it alongside the dedicated 0x05 meta).
+        val body = meta(0, 0x03, "Name") +
+            meta(0, 0x01, "SeqN") +
+            meta(100, 0x05, "Ba") +
+            meta(50, 0x05, "\r") +           // line break (the catalog's convention)
+            meta(0, 0x05, "Tu") +            // same tick as the break
+            meta(50, 0x01, "note ") +        // text meta after tick 0: kept, spaces kept
+            meta(50, 0x05, "x\u0000") +      // writers pad with NULs: stripped
+            meta(50, 0x05, "") +             // empty payload: dropped
+            varint(0) + byteArrayOf(0xFF.toByte(), 0x2F, 0x00) // end of track
+        val seq = MidiSequence.parse(smf(rawTrack(body)))
+        assertEquals(
+            listOf(
+                LyricEvent(100, "Ba"),
+                LyricEvent(150, "\r"),
+                LyricEvent(150, "Tu"),
+                LyricEvent(200, "note "),
+                LyricEvent(250, "x"),
+            ),
+            seq.lyrics,
+        )
+        // Lyric metas must not leak into the synth's note stream.
+        assertEquals(0, seq.events.size)
     }
 }

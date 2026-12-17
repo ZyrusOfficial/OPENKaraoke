@@ -174,8 +174,12 @@ def main(argv: list[str]) -> int:
         print("::error title=lyric-probe::no lyric events in scanned members")
         return 1
 
-    kb = probe_kdb(kdb)
-    notice("kdb: " + json.dumps(kb)[:700])
+    notice("kdb header: " + repr(kdb[:16]))
+    try:
+        kb = probe_kdb(kdb)
+        notice("kdb: " + json.dumps(kb)[:700])
+    except Exception as e:  # noqa: BLE001 - diagnostics must not mask lyric results
+        print(f"::warning title=lyric-probe::kdb probe failed: {type(e).__name__}: {e}")
     return 0
 
 
