@@ -20,7 +20,7 @@ on:
         default: https://github.com/PrinceSanguan/KARA-OKAY/releases/download/usb-v1.0.0/Kara-okay-USB-1.0.0.zip
         type: string
       mode:
-        description: "pack = probe zip containers; app = decompile an APK; verify = validate every song in the catalog release; reindex = rebuild index assets from layout; usb-info = dump soundfont/kdb magic from USB packs"
+        description: "pack = probe zip containers; app = decompile an APK; verify = validate every song in the catalog release; reindex = rebuild index assets from layout; usb-info = dump soundfont/kdb magic from USB packs; assets = publish sounds/*.ksf + lyrics/lyrics.kdb to the catalog release"
         required: false
         default: pack
         type: choice
@@ -30,6 +30,7 @@ on:
           - verify
           - reindex
           - usb-info
+          - assets
 
 permissions:
   contents: write # reindex uploads index assets; other modes only read
@@ -503,3 +504,67 @@ jobs:
           PY
           cat /tmp/notices.txt
           grep -q 'VERIFY RESULT: PASS' /tmp/report.txt
+
+      - name: Publish soundfont and lyrics assets (assets)
+        if: ${{ inputs.mode == 'assets' }}
+        env:
+          IMPORT_URL: ${{ inputs.url }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "::notice::ckpt: download USB bundle"
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 60 -o /tmp/import.zip "$IMPORT_URL"
+          ls -lh /tmp/import.zip
+          python3 - <<'PYD'
+          import zipfile, sys, os
+          want = ["sounds/basic.ksf", "sounds/classic.ksf", "lyrics/lyrics.kdb"]
+          z = zipfile.ZipFile("/tmp/import.zip")
+          names = z.namelist()
+          by_base = {}
+          for n in names:
+              by_base.setdefault(n.rsplit("/", 1)[-1], n)
+          os.makedirs("/tmp/assets", exist_ok=True)
+          for key in want:
+              cand = None
+              if key in names:
+                  cand = key
+              else:
+                  suffixed = [n for n in names if n.endswith("/" + key)]
+                  if suffixed:
+                      cand = suffixed[0]
+                  elif key.rsplit("/", 1)[-1] in by_base:
+                      cand = by_base[key.rsplit("/", 1)[-1]]
+              if cand is None:
+                  print("::error::missing %s in USB bundle" % key)
+                  sys.exit(1)
+              out = "/tmp/assets/" + key.rsplit("/", 1)[-1]
+              with z.open(cand) as src, open(out, "wb") as dst:
+                  while True:
+                      chunk = src.read(1 << 20)
+                      if not chunk:
+                          break
+                      dst.write(chunk)
+              print("::notice::extracted %s -> %s (%d bytes)" % (cand, out, os.path.getsize(out)))
+          PYD
+          # Gate on magic: the app parses these as RIFF SF2 and SQLite.
+          python3 - <<'PYD'
+          import sys
+          checks = [
+              ("/tmp/assets/basic.ksf", b"RIFF"),
+              ("/tmp/assets/classic.ksf", b"RIFF"),
+              ("/tmp/assets/lyrics.kdb", b"SQLite format 3\x00"),
+          ]
+          for path, magic in checks:
+              with open(path, "rb") as f:
+                  head = f.read(len(magic))
+              if head != magic:
+                  print("::error::bad magic for %s: %r" % (path, head))
+                  sys.exit(1)
+              print("::notice::magic ok %s" % path)
+          PYD
+          gh release upload catalog \
+            /tmp/assets/basic.ksf \
+            /tmp/assets/classic.ksf \
+            /tmp/assets/lyrics.kdb \
+            --clobber
+          echo "::notice::assets published: $(ls -l /tmp/assets | tr '\n' ' ')"

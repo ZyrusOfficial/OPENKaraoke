@@ -3,6 +3,8 @@ package com.openkaraoke.di
 import android.content.Context
 import com.openkaraoke.audio.AudioPlayer
 import com.openkaraoke.audio.MicStreamer
+import com.openkaraoke.catalog.CatalogRepository
+import com.openkaraoke.catalog.LocalCatalogPlayer
 import com.openkaraoke.room.RoomManager
 import com.openkaraoke.youtube.ApiKeyPool
 import com.openkaraoke.youtube.YouTubeApi
@@ -25,6 +27,8 @@ object AppContainer {
     private var audioPlayer: AudioPlayer? = null
     private var youTubeApi: YouTubeApi? = null
     private var roomManager: RoomManager? = null
+    private var catalogRepository: CatalogRepository? = null
+    private var localCatalogPlayer: LocalCatalogPlayer? = null
 
     fun getRoomManager(): RoomManager {
         return roomManager ?: RoomManager().also { roomManager = it }
@@ -161,6 +165,18 @@ object AppContainer {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(KEY_MASTER_LOCAL_SEARCH, false)
 
+    /** Catalog index loader (host search; guests borrow it over the socket). */
+    fun getCatalogRepository(context: Context): CatalogRepository {
+        val appCtx = context.applicationContext
+        return catalogRepository ?: CatalogRepository(appCtx).also { catalogRepository = it }
+    }
+
+    /** Local song playback (MIDI synth + bundle cache). */
+    fun getLocalCatalogPlayer(context: Context): LocalCatalogPlayer {
+        val appCtx = context.applicationContext
+        return localCatalogPlayer ?: LocalCatalogPlayer(appCtx).also { localCatalogPlayer = it }
+    }
+
     fun getMicStreamer(): MicStreamer {
         return micStreamer ?: MicStreamer().also { micStreamer = it }
     }
@@ -175,5 +191,7 @@ object AppContainer {
         micStreamer = null
         audioPlayer?.stop()
         audioPlayer = null
+        localCatalogPlayer?.release()
+        localCatalogPlayer = null
     }
 }

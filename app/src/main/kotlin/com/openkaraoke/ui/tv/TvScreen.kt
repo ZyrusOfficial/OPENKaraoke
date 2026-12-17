@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openkaraoke.catalog.LocalSongRef
 import com.openkaraoke.model.RoomState
 import com.openkaraoke.model.Song
 import com.openkaraoke.ui.components.QrBadge
@@ -87,7 +88,18 @@ fun TvScreen(
                 // Layer 1: the video (full bleed). Absent only in the lobby.
                 // ------------------------------------------------------------------
                 if (currentSong != null) {
+                    // A local: catalog song is audio from the synth, not a video -
+                    // it must never reach the YouTube view (a local: id would fail
+                    // to load and trip the failure ladder).
+                    val isLocalSong = LocalSongRef.isLocal(currentSong.videoId)
                     when {
+                        isLocalSong && roomState.playbackFailed -> PlaybackFailedStage(
+                            song = currentSong,
+                            detail = videoError
+                        )
+
+                        isLocalSong -> TitleCardStage(currentSong, fromCatalog = true)
+
                         enablePlayer && !roomState.playbackFailed -> YouTubePlayerView(
                             videoId = currentSong.videoId,
                             isPlaying = roomState.isPlaying,
@@ -332,7 +344,7 @@ private fun LobbyStage(roomState: RoomState, qrData: String, showQr: Boolean) {
 
 /** Shown when this surface is not the one carrying the video. */
 @Composable
-private fun TitleCardStage(song: Song) {
+private fun TitleCardStage(song: Song, fromCatalog: Boolean = false) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -362,6 +374,15 @@ private fun TitleCardStage(song: Song) {
                     text = song.channel,
                     style = MaterialTheme.typography.bodyLarge.copy(fontSize = 22.sp),
                     color = StagePalette.TextSecondary,
+                    textAlign = TextAlign.Center
+                )
+            }
+            if (fromCatalog) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "From your catalog",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 18.sp),
+                    color = StagePalette.Emerald,
                     textAlign = TextAlign.Center
                 )
             }

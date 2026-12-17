@@ -1,0 +1,144 @@
+package com.openkaraoke.catalog
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Golden cases from docs/CATALOG_INTEGRATION_PLAN.md section 2: the tiered
+ * ordering (exact > prefix > word-start > contains > fuzzy), the length-scaled
+ * typo budget, short-query safety, and no-false-positive traps.
+ */
+class LocalCatalogRankerTest {
+
+    private val index: CatalogIndex = CatalogIndex.parse(
+        (
+            """{"v":1,"m":"bundled","importedAt":"2026-12-17",""" +
+                """"b":["https://example.org/01_Opm-part01.zip","https://example.org/02_International-part01.zip"],""" +
+                """"s":[["Takipsilim","Tarkan",1,1000,"mid"],["Taki Psilim","Some Cover Band",1,900,"mid"],""" +
+                """["Bohemian Rhapsody","Queen",1,2000,"mid"],["Bohemian","Queen",1,700,"mid"],""" +
+                """["My Heart Will Go On","Celine Dion",1,1500,"mid"],["Yellow","Coldplay",1,800,"mid"],""" +
+                """["Takip","Nobody",1,600,"mid"],["Bohemian Nights","Other Artist",1,500,"mid"]]}"""
+            ).toByteArray()
+    )
+
+    private fun titles(query: String, limit: Int = LocalCatalogRanker.DEFAULT_LIMIT): List<String> =
+        index.search(query, limit).map { it.title }
+
+    @Test
+    fun goldenExactTitleBeatsEverything() {
+        // Plan golden #1: takipsilm -> Takipsilim at rank 1 (fuzzy rescue at worst).
+        val hits = titles("takipsilm")
+        assertTrue("expected a hit for takipsilm, got $hits", hits.isNotEmpty())
+        assertEquals("Takipsilim", hits[0])
+    }
+
+    @Test
+    fun goldenExactQueryFirst() {
+        assertEquals("Takipsilim", titles("takipsilim")[0])
+        // The cover-band row is a different string - it must not outrank exact.
+        val all = titles("takipsilim")
+        assertTrue(all.indexOf("Takipsilim") < all.indexOf("Taki Psilim").let {
+            if (it < 0) Int.MAX_VALUE else it
+        })
+    }
+
+    @Test
+    fun shortQueryUsesPrefixOnlyNeverFuzzy() {
+        // <=4 chars: typo budget 0. "ye" prefix-matches Yellow, nothing else.
+        assertEquals(listOf("Yellow"), titles("ye"))
+        // "boh" prefix-matches three Bohemian rows, and only those.
+        val hits = titles("boh")
+        assertEquals(3, hits.size)
+        assertTrue(hits.all { it.startsWith("Bohemian") })
+    }
+
+    @Test
+    fun goldenArtistQueryFindsByArtist() {
+        val hits = titles("queen")
+        assertTrue(hits.isNotEmpty())
+        // Both Queen rows rank; the longer canonical title wins the tie (index order).
+        assertEquals("Bohemian Rhapsody", hits[0])
+        assertTrue(hits.contains("Bohemian"))
+    }
+
+    @Test
+    fun twoTokenQueryMatchesAcrossTitleAndArtist() {
+        val hits = titles("bohemian queen")
+        // Exactly the three Bohemian rows: both tokens must land in title|artist.
+        // "Bohemian" (8 chars) gets the short-title bonus, so it leads.
+        assertEquals(listOf("Bohemian", "Bohemian Rhapsody", "Bohemian Nights"), hits)
+        // My Heart Will Go On must not appear: it matches neither token.
+        assertTrue(!hits.contains("My Heart Will Go On"))
+    }
+
+    @Test
+    fun typoRescueWithinBudget() {
+        // 10 chars -> budget 2: one substitution stays a hit (tier 4, but a hit).
+        val hits = titles("takipsilmi")
+        assertTrue("expected fuzzy rescue, got $hits", hits.isNotEmpty())
+        assertEquals("Takipsilim", hits[0])
+        // Three edits away (xyz vs im tail) is out of the budget of 2.
+        assertTrue(titles("takipsilxyz").isEmpty())
+    }
+
+    @Test
+    fun transpositionCountsAsOneEdit() {
+        // taikpsilim vs takipsilim: adjacent swap = 1 edit, budget 2 at 10 chars.
+        assertEquals(
+            1,
+            LocalCatalogRanker.damerauLevenshtein("taikpsilim", "takipsilim", 2)
+        )
+        assertEquals(
+            1,
+            LocalCatalogRanker.damerauLevenshtein("takipsilim", "taikpsilim", 2)
+        )
+    }
+
+    @Test
+    fun typoBudgetScalesWithLength() {
+        assertEquals(0, LocalCatalogRanker.typoBudget(4))
+        assertEquals(0, LocalCatalogRanker.typoBudget(1))
+        assertEquals(1, LocalCatalogRanker.typoBudget(5))
+        assertEquals(1, LocalCatalogRanker.typoBudget(7))
+        assertEquals(2, LocalCatalogRanker.typoBudget(8))
+        assertEquals(2, LocalCatalogRanker.typoBudget(40))
+    }
+
+    @Test
+    fun nonsenseQueryReturnsNothing() {
+        assertTrue(titles("qwertyuiop").isEmpty())
+        assertTrue(titles("   ").isEmpty())
+        assertTrue(titles("").isEmpty())
+    }
+
+    @Test
+    fun limitIsRespected() {
+        val hits = titles("boh", limit = 2)
+        assertEquals(2, hits.size)
+    }
+
+    @Test
+    fun wordStartsMatchesAtBoundariesOnly() {
+        assertTrue(LocalCatalogRanker.wordStarts("my heart will go on", "heart"))
+        assertTrue(LocalCatalogRanker.wordStarts("heart of gold", "heart"))
+        // Mid-word: "art" inside "heart" is not a word start.
+        assertTrue(!LocalCatalogRanker.wordStarts("heart of gold", "art"))
+        assertTrue(!LocalCatalogRanker.wordStarts("yellow", "low"))
+    }
+
+    @Test
+    fun diacriticsFoldToTheSameRow() {
+        // nino must find a Nino row through the shared normalise pipeline.
+        val idx = CatalogIndex.parse(
+            (
+                """{"v":1,"m":"bundled","importedAt":"x",""" +
+                    """"b":["https://example.org/01_Opm-part01.zip"],""" +
+                    """"s":[["Nino","Bamboo",0,1000,"mid"]]}"""
+                ).toByteArray()
+        )
+        assertEquals("Nino", idx.search("nino")[0].title)
+        assertEquals("Nino", idx.search("niño")[0].title)
+        assertEquals("Nino", idx.search("NIÑO")[0].title)
+    }
+}

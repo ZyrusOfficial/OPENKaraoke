@@ -1,0 +1,173 @@
+package com.openkaraoke.synth
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MidiSequenceTest {
+
+    // ------------------------------------------------------------ fixtures
+
+    /** Big-endian helpers for SMF wire bytes. */
+    private fun u16(v: Int) = byteArrayOf(((v shr 8) and 0xFF).toByte(), (v and 0xFF).toByte())
+    private fun u32(v: Int) = byteArrayOf(
+        ((v shr 24) and 0xFF).toByte(), ((v shr 16) and 0xFF).toByte(),
+        ((v shr 8) and 0xFF).toByte(), (v and 0xFF).toByte(),
+    )
+
+    private fun varint(v: Int): ByteArray {
+        val out = ArrayList<Byte>(4)
+        var value = v
+        out.add((value and 0x7F).toByte())
+        value = value shr 7
+        while (value > 0) {
+            out.add(((value and 0x7F) or 0x80).toByte())
+            value = value shr 7
+        }
+        return out.reversed().toByteArray()
+    }
+
+    private fun track(vararg bytes: Int): ByteArray {
+        val body = bytes.map { it.toByte() }.toByteArray()
+        return "MTrk".toByteArray(Charsets.US_ASCII) + u32(body.size) + body
+    }
+
+    private fun smf(vararg tracks: ByteArray, division: Int = 480, format: Int = 0): ByteArray {
+        val header = "MThd".toByteArray(Charsets.US_ASCII) +
+            u32(6) + u16(format) + u16(tracks.size) + u16(division)
+        return header + tracks.fold(byteArrayOf()) { acc, t -> acc + t }
+    }
+
+    // -------------------------------------------------------------- tests
+
+    @Test
+    fun parsesBasicNoteOnOff() {
+        val bytes = smf(
+            track(
+                *varint(0).map { it.toInt() }.toIntArray(),
+                0x90, 60, 100,             // note on ch0 key60 vel100
+                *varint(480).map { it.toInt() }.toIntArray(),
+                0x80, 60, 0,               // note off
+                *varint(0).map { it.toInt() }.toIntArray(),
+                0xFF, 0x2F, 0x00,          // end of track
+            )
+        )
+        val seq = MidiSequence.parse(bytes)
+        assertEquals(1, seq.trackCount)
+        assertEquals(480, seq.ppq)
+        assertEquals(3, seq.events.size)
+        val on = seq.events[0]
+        assertEquals(MidiEvent.TYPE_NOTE_ON, on.type)
+        assertEquals(0, on.channel)
+        assertEquals(60, on.data1)
+        assertEquals(100, on.data2)
+        assertEquals(0L, on.tick)
+        val off = seq.events[1]
+        assertEquals(MidiEvent.TYPE_NOTE_OFF, off.type)
+        assertEquals(480L, off.tick)
+        assertEquals(MidiEvent.TYPE_TEMPO, seq.events[2].type)
+    }
+
+    @Test
+    fun tickToMsUsesTempoMap() {
+        // Default tempo: 480 ticks at ppq 480 = one quarter = 500_000 us = 500 ms.
+        val defaultTempo = smf(
+            track(
+                *varint(0).map { it.toInt() }.toIntArray(),
+                0x90, 60, 100,
+                *varint(480).map { it.toInt() }.toIntArray(),
+                0x80, 60, 0,
+            )
+        )
+        assertEquals(500L, MidiSequence.parse(defaultTempo).tickToMs(480))
+        assertEquals(0L, MidiSequence.parse(defaultTempo).tickToMs(0))
+        assertEquals(500L, MidiSequence.parse(defaultTempo).durationMs())
+
+        // 60 BPM set at tick 0: a quarter takes 1_000_000 us = 1000 ms.
+        val slow = smf(
+            track(
+                *varint(0).map { it.toInt() }.toIntArray(),
+                0xFF, 0x51, 0x03, 0x0F, 0x42, 0x40, // 1_000_000 us per quarter
+                *varint(480).map { it.toInt() }.toIntArray(),
+                0x90, 60, 100,
+                *varint(480).map { it.toInt() }.toIntArray(),
+                0x80, 60, 0,
+            )
+        )
+        val slowSeq = MidiSequence.parse(slow)
+        assertEquals(1000L, slowSeq.tickToMs(480))
+        assertEquals(2000L, slowSeq.durationMs())
+    }
+
+    @Test
+    fun runningStatusSurvivesMetaEvents() {
+        // After a note-on, data bytes reuse 0x90; a meta event must NOT cancel that.
+        val bytes = smf(
+            track(
+                *varint(0).map { it.toInt() }.toIntArray(),
+                0x90, 60, 100,                      // running status armed: 0x90
+                *varint(10).map { it.toInt() }.toIntArray(),
+                62, 90,                             // running: note on key62
+                *varint(10).map { it.toInt() }.toIntArray(),
+                0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20, // tempo meta (must not cancel)
+                *varint(10).map { it.toInt() }.toIntArray(),
+                60, 0,                              // running: note on vel0 == note off
+            )
+        )
+        val seq = MidiSequence.parse(bytes)
+        assertEquals(4, seq.events.size)
+        assertEquals(MidiEvent.TYPE_NOTE_ON, seq.events[0].type)
+        assertEquals(MidiEvent.TYPE_NOTE_ON, seq.events[1].type)
+        assertEquals(62, seq.events[1].data1)
+        assertEquals(90, seq.events[1].data2)
+        assertEquals(MidiEvent.TYPE_TEMPO, seq.events[2].type)
+        // Velocity-0 note-on is rewritten to a real note-off.
+        assertEquals(MidiEvent.TYPE_NOTE_OFF, seq.events[3].type)
+        assertEquals(60, seq.events[3].data1)
+    }
+
+    @Test
+    fun formatOneHeaderParsesMultipleTracks() {
+        val bytes = smf(
+            track(
+                *varint(0).map { it.toInt() }.toIntArray(),
+                0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20,
+                *varint(0).map { it.toInt() }.toIntArray(),
+                0xFF, 0x2F, 0x00,
+            ),
+            track(
+                *varint(0).map { it.toInt() }.toIntArray(),
+                0x91, 64, 80, // ch1 note on
+                *varint(120).map { it.toInt() }.toIntArray(),
+                0x81, 64, 0,
+            ),
+            format = 1,
+        )
+        val seq = MidiSequence.parse(bytes)
+        assertEquals(2, seq.trackCount)
+        assertTrue(seq.events.any { it.channel == 1 && it.type == MidiEvent.TYPE_NOTE_ON })
+        assertEquals(250L, seq.tickToMs(120)) // 60 BPM: 120/480 quarter * 1s
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsNonMidiBytes() {
+        MidiSequence.parse("definitely not midi".toByteArray())
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsSmpteDivision() {
+        MidiSequence.parse(smf(track(0xFF, 0x2F, 0x00), division = 0xE728))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsFormatTwo() {
+        MidiSequence.parse(smf(track(0xFF, 0x2F, 0x00), format = 2))
+    }
+
+    @Test
+    fun emptyTrackStillParses() {
+        val seq = MidiSequence.parse(smf(track(0xFF, 0x2F, 0x00)))
+        assertEquals(0, seq.events.size)
+        assertEquals(0L, seq.durationMs())
+    }
+}

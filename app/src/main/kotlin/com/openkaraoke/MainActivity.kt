@@ -59,6 +59,9 @@ import com.openkaraoke.audio.AudioPlaybackService
 import com.openkaraoke.audio.EchoSuppressor
 import com.openkaraoke.audio.MicEchoGate
 import com.openkaraoke.audio.MicStreamer
+import com.openkaraoke.catalog.LocalCatalogPlayer
+import com.openkaraoke.catalog.LocalCatalogRanker
+import com.openkaraoke.catalog.LocalSongRef
 import com.openkaraoke.network.NetworkProtocol
 import com.openkaraoke.di.AppContainer
 import com.openkaraoke.model.ClientToHost
@@ -89,6 +92,7 @@ import com.openkaraoke.ui.tv.LocalStageScreen
 import com.openkaraoke.ui.tv.TvScreen
 import com.openkaraoke.youtube.YouTubeApi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -453,6 +457,28 @@ class MainActivity : ComponentActivity() {
                     ) {
                         registerSuccess()
                     }
+                }
+
+                // A local catalog song is played by the synth, never the YouTube
+                // view (a local: id is not a video): hand the song over, mirror
+                // play/pause and volume, and cut it when playback is flagged failed.
+                LaunchedEffect(
+                    hostRoomState.currentSong?.videoId,
+                    hostRoomState.isPlaying,
+                    hostRoomState.playbackFailed
+                ) {
+                    val song = hostRoomState.currentSong
+                    if (song != null && LocalSongRef.isLocal(song.videoId)) {
+                        localCatalogPlayer.setSong(song)
+                        localCatalogPlayer.setPlaying(
+                            hostRoomState.isPlaying && !hostRoomState.playbackFailed
+                        )
+                    } else {
+                        localCatalogPlayer.setSong(null)
+                    }
+                }
+                LaunchedEffect(hostRoomState.volume) {
+                    localCatalogPlayer.setVolume(hostRoomState.volume)
                 }
 
                 // A playback failure belongs to one song; clear it when the song changes.
@@ -1204,6 +1230,14 @@ class MainActivity : ComponentActivity() {
                 searchLastAtMs[clientId] = nowMs
                 val query = message.query.take(200)
                 lifecycleScope.launch {
+                    // The catalog travels with every answer: guests get the same
+                    // local-first list the host's own bar shows. A broken index is
+                    // not an error - it just contributes nothing.
+                    val localSongs = runCatching {
+                        AppContainer.getCatalogRepository(applicationContext)
+                            .awaitIndex()?.search(query, LocalCatalogRanker.DEFAULT_LIMIT)
+                            ?: emptyList()
+                    }.getOrDefault(emptyList())
                     val result = runCatching {
                         AppContainer.getYouTubeApi(applicationContext)
                             .search(query)
@@ -1216,7 +1250,7 @@ class MainActivity : ComponentActivity() {
                                 clientId,
                                 HostToClient.SearchResults(
                                     requestId = message.requestId,
-                                    songs = songs,
+                                    songs = localSongs + songs,
                                     searchedByHost = true,
                                     hostKeyCount = api.keyCount()
                                 )
@@ -1227,7 +1261,7 @@ class MainActivity : ComponentActivity() {
                                 clientId,
                                 HostToClient.SearchResults(
                                     requestId = message.requestId,
-                                    songs = emptyList(),
+                                    songs = localSongs,
                                     error = err.message ?: "Search failed",
                                     searchedByHost = true,
                                     hostKeyCount = api.keyCount()
@@ -1459,6 +1493,16 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        // A local catalog song has no YouTube identity to swap for: searching a
+        // fallback for its title would be searching a video that does not exist.
+        // Fail it in place, exactly like the "alternatives exhausted" case.
+        if (LocalSongRef.isLocal(song.videoId)) {
+            registerFailure()
+            val state = rm.markCurrentSongFailed()
+            broadcastState(state)
+            return
+        }
+
         if (!fallbackSwapped) {
             fallbackSwapped = true
             lifecycleScope.launch {
@@ -1517,6 +1561,30 @@ class MainActivity : ComponentActivity() {
         autoAdvancePaused = false
     }
 
+    /**
+     * Local catalog playback. The synth runs on its own thread; its end/fail
+     * callbacks land on the main thread (the player's scope is Main) and follow
+     * the exact same contracts as the YouTube view's onVideoEnded /
+     * onSongUnplayable - advance, broadcast, note; or the failure ladder.
+     */
+    private val localCatalogPlayer by lazy {
+        AppContainer.getLocalCatalogPlayer(this).also { player ->
+            player.endedCallback = LocalCatalogPlayer.EndedCallback {
+                val rm = AppContainer.getRoomManager()
+                val st = rm.state.value
+                val song = st.currentSong
+                if (song != null && LocalSongRef.isLocal(song.videoId) && st.isPlaying) {
+                    val state = rm.skipOrNext(RoomState.ADVANCE_SONG_ENDED)
+                    broadcastState(state)
+                    noteAdvance(state)
+                }
+            }
+            player.failedCallback = LocalCatalogPlayer.FailedCallback { reason ->
+                handleUnplayableSong(reason)
+            }
+        }
+    }
+
     private fun performHostSearch(query: String) {
         if (query.isBlank()) return
         isSearching = true
@@ -1525,15 +1593,33 @@ class MainActivity : ComponentActivity() {
         // number stands in: an older search finishing late must not overwrite a newer one.
         val seq = ++hostSearchSeq
         lifecycleScope.launch {
-            val res = runCatching {
-                AppContainer.getYouTubeApi(applicationContext).search(query).map { it.toSong() }
+            // The unified search bar runs both indexes at once: the local catalog is
+            // spliced in front of the YouTube rows (the panel splits them back out by
+            // the local: prefix). Neither half may fail the other - a dead network or
+            // a missing index still returns whatever answered.
+            val localDef = async {
+                runCatching {
+                    AppContainer.getCatalogRepository(applicationContext)
+                        .awaitIndex()?.search(query, LocalCatalogRanker.DEFAULT_LIMIT)
+                        ?: emptyList()
+                }.getOrDefault(emptyList())
             }
+            val ytDef = async {
+                runCatching {
+                    AppContainer.getYouTubeApi(applicationContext).search(query).map { it.toSong() }
+                }
+            }
+            val local = localDef.await()
+            val yt = ytDef.await()
             withContext(Dispatchers.Main) {
                 if (seq != hostSearchSeq) return@withContext
                 isSearching = false
-                res.fold(
-                    onSuccess = { searchResults = it },
-                    onFailure = { searchError = it.message ?: "Search failed" }
+                yt.fold(
+                    onSuccess = { searchResults = local + it },
+                    onFailure = {
+                        searchResults = local
+                        searchError = it.message ?: "Search failed"
+                    }
                 )
             }
         }

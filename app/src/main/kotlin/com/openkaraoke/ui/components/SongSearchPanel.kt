@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.openkaraoke.catalog.LocalSongRef
 import com.openkaraoke.model.Song
 import com.openkaraoke.room.RoomManager
 import com.openkaraoke.ui.theme.Space
@@ -77,6 +78,12 @@ fun SongSearchPanel(
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val recentlyAddedIds = remember { mutableStateListOf<String>() }
+
+    // One merged list in (the host splices the catalog in front of YouTube), two
+    // audiences out: local: rows are the catalog section, everything else is
+    // YouTube - which always sits at the bottom.
+    val localResults = results.filter { it.videoId.startsWith(LocalSongRef.PREFIX) }
+    val youtubeResults = results.filterNot { it.videoId.startsWith(LocalSongRef.PREFIX) }
 
     Column(modifier = modifier.fillMaxSize()) {
         OutlinedTextField(
@@ -202,17 +209,69 @@ fun SongSearchPanel(
                 }
             )
 
-            else -> {
-                SectionLabel("${results.size} result${if (results.size == 1) "" else "s"}")
-                Spacer(Modifier.height(Space.sm))
-                SongList(
-                    songs = results,
-                    addedIds = recentlyAddedIds,
-                    onAdd = { song ->
-                        if (!recentlyAddedIds.contains(song.videoId)) recentlyAddedIds.add(song.videoId)
-                        onAddSong(song)
+            else -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(Space.xs),
+                contentPadding = PaddingValues(bottom = Space.xl)
+            ) {
+                if (localResults.isEmpty()) {
+                    item(key = "no-local") {
+                        Text(
+                            text = "No match in your catalog",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = Space.xs)
+                        )
                     }
-                )
+                } else {
+                    item(key = "local-header") {
+                        Column {
+                            SectionLabel("In your catalog (${localResults.size})")
+                            Spacer(Modifier.height(Space.sm))
+                        }
+                    }
+                    items(localResults, key = { it.videoId }) { song ->
+                        SongRow(
+                            song = song,
+                            added = recentlyAddedIds.contains(song.videoId),
+                            onAdd = {
+                                if (!recentlyAddedIds.contains(song.videoId)) {
+                                    recentlyAddedIds.add(song.videoId)
+                                }
+                                onAddSong(song)
+                            }
+                        )
+                    }
+                }
+
+                if (youtubeResults.isNotEmpty()) {
+                    item(key = "yt-header") {
+                        Column {
+                            Spacer(Modifier.height(Space.md))
+                            SectionLabel(
+                                if (localResults.isNotEmpty()) {
+                                    "YouTube (${youtubeResults.size})"
+                                } else {
+                                    "${youtubeResults.size} result" +
+                                        if (youtubeResults.size == 1) "" else "s"
+                                }
+                            )
+                            Spacer(Modifier.height(Space.sm))
+                        }
+                    }
+                    items(youtubeResults, key = { "yt:${it.videoId}" }) { song ->
+                        SongRow(
+                            song = song,
+                            added = recentlyAddedIds.contains(song.videoId),
+                            onAdd = {
+                                if (!recentlyAddedIds.contains(song.videoId)) {
+                                    recentlyAddedIds.add(song.videoId)
+                                }
+                                onAddSong(song)
+                            }
+                        )
+                    }
+                }
             }
         }
     }
