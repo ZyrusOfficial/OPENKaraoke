@@ -304,7 +304,7 @@ class SoundFont private constructor(
         private fun readName(buf: ByteBuffer): String {
             val b = ByteArray(20)
             buf.get(b)
-            val end = b.indexOfFirst { it == 0 }.let { if (it < 0) 20 else it }
+            val end = b.indexOfFirst { it.toInt() == 0 }.let { if (it < 0) 20 else it }
             return String(b, 0, end, Charsets.US_ASCII)
         }
 

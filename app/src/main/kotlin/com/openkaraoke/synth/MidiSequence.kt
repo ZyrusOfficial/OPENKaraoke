@@ -107,7 +107,7 @@ class MidiSequence(
                 when {
                     status == 0xFF -> {
                         val metaType = r.u8()
-                        val len = r.varint()
+                        val len = r.varint().toInt() // meta/sysex lengths are Int-sized
                         when (metaType) {
                             0x51 -> { // tempo: microseconds per quarter note
                                 if (len != 3) throw IllegalArgumentException("bad tempo meta length $len")
@@ -118,7 +118,7 @@ class MidiSequence(
                             else -> r.skip(len)
                         }
                     }
-                    status == 0xF0 || status == 0xF7 -> r.skip(r.varint()) // sysex
+                    status == 0xF0 || status == 0xF7 -> r.skip(r.varint().toInt()) // sysex
                     else -> {
                         val kind = status and 0xF0
                         val channel = status and 0x0F
