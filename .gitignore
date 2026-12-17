@@ -62,3 +62,7 @@ Thumbs.db
 
 # Rebuilt catalog index (published as a release asset, never committed)
 /index.json
+
+# Python bytecode
+__pycache__/
+*.pyc

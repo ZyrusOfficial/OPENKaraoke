@@ -3,6 +3,12 @@
 # are neither zip nor any known archive). Findings are emitted as compact
 # ::notice:: annotations - the only channel readable from the dev sandbox,
 # which cannot fetch release-asset bytes or Actions logs.
+#
+# mode=app additionally decompiles an APK with jadx and hunts the code that
+# actually reads those containers (the javax.crypto strings in the dex are
+# mostly androidx.media3 cache encryption - decoys - so this mode greps the
+# okay.kara package for the format literals and stream ciphers, dumping
+# method bodies with the Kotlin @Metadata blobs stripped).
 name: Catalog pack probe
 
 on:
@@ -13,6 +19,15 @@ on:
         required: true
         default: https://github.com/PrinceSanguan/KARA-OKAY/releases/download/usb-v1.0.0/Kara-okay-USB-1.0.0.zip
         type: string
+      mode:
+        description: "pack = probe zip containers; app = decompile an APK; verify = re-download the catalog release and validate every song"
+        required: false
+        default: pack
+        type: choice
+        options:
+          - pack
+          - app
+          - verify
 
 permissions:
   contents: read
@@ -20,12 +35,13 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download and probe
+      - name: Download and probe packs
+        if: ${{ inputs.mode != 'app' && inputs.mode != 'verify' }}
         env:
           IMPORT_URL: ${{ inputs.url }}
         run: |
@@ -44,3 +60,322 @@ jobs:
           PY
           cat /tmp/notices.txt
           echo "::notice::probe complete ($(wc -c < /tmp/probe.json) bytes)"
+
+      - name: Download and probe app
+        if: ${{ inputs.mode == 'app' }}
+        env:
+          APP_URL: ${{ inputs.url }}
+        run: |
+          set -euo pipefail
+          echo "::notice::ckpt: apk download"
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/app.apk "$APP_URL" || { echo "::error::apk curl failed url=$APP_URL"; exit 22; }
+          ls -lh /tmp/app.apk
+
+          # jadx decompile
+          echo "::notice::ckpt: jadx api"
+          JADX_URL=$(curl -fsSL https://api.github.com/repos/Skylot/jadx/releases/latest \
+            | jq -r '.assets[] | select(.name | test("^jadx-[0-9.]+\\.zip$")) | .browser_download_url' | head -1) || true
+          if [ -z "$JADX_URL" ]; then JADX_URL="https://github.com/Skylot/jadx/releases/download/v1.5.0/jadx-1.5.0.zip"; fi
+          echo "jadx: $JADX_URL"
+          echo "::notice::ckpt: jadx download $JADX_URL"
+          curl -fL --retry 3 -o /tmp/jadx.zip "$JADX_URL" || { echo "::error::jadx curl failed"; exit 22; }
+          unzip -q /tmp/jadx.zip -d /tmp/jadx
+          JADX=$(find /tmp/jadx -name jadx -type f | head -1)
+          "$JADX" -d /tmp/jadx-out --no-imports /tmp/app.apk >/tmp/jadx.log 2>&1 || { echo "::warning::jadx exited non-zero (output may be partial)"; }
+
+          SRC=/tmp/jadx-out/sources
+
+          # extract native libs (was lost in a rewrite; ELF analysis needs them)
+          unzip -o -q /tmp/app.apk 'lib/*' -d /tmp/apk 2>/dev/null || { echo "::warning::lib unzip failed"; }
+          ls /tmp/apk/lib/ 2>/dev/null | head -4
+          # drop Kotlin @Metadata blobs and other giant single lines
+          clean() { awk 'length($0) < 500' "$1"; }
+
+          {
+            echo "=== kpak_flat offender audit ==="
+            curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/kz.zip \
+              "https://github.com/PrinceSanguan/KARA-OKAY/releases/download/usb-v1.0.0/Kara-okay-USB-1.0.0.zip" \
+              || echo "kz curl failed"
+            python3 - <<'PYD' 2>&1
+          import struct, zipfile, json, traceback, sys, re, collections
+          try:
+              try:
+                  from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
+              except ImportError:
+                  import subprocess
+                  subprocess.run([sys.executable, '-m', 'pip', 'install', '--quiet', 'cryptography'], check=True)
+                  from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
+              KEY = bytes.fromhex('cb66f8dba48a131556bc26b5c90cc589960923121195e6bc81e1ee3802178a0e')
+              def decrypt_file(data):
+                  nonce = struct.unpack_from('<Q', data, 8)[0]
+                  plen = struct.unpack_from('<Q', data, 16)[0]
+                  enc = Cipher(algorithms.ChaCha20(KEY, struct.pack('<QQ', 0, nonce)), mode=None).encryptor()
+                  return enc.update(data[32:32 + plen])
+              def kpak_flat(entry_path):
+                  parts = entry_path.split('/')
+                  stem = parts[-1]
+                  if '.' in stem:
+                      base, ext = stem.rsplit('.', 1)
+                      ext = '.' + ext
+                  else:
+                      base, ext = stem, ''
+                  m = re.match(r'^\d+\s*-\s*(.*)$', base)
+                  body = m.group(1) if m else base
+                  if ' - ' in body:
+                      title, artist = body.rsplit(' - ', 1)
+                      base = f'{artist} - {title}'
+                  else:
+                      base = body
+                  return '/'.join(parts[:-1] + [base + ext])
+              z = zipfile.ZipFile('/tmp/kz.zip')
+              names = z.namelist()
+              by_base = {n.rsplit('/', 1)[-1]: n for n in names}
+              def zpath(key):
+                  if key in names: return key
+                  b = key.rsplit('/', 1)[-1]
+                  if b in by_base: return by_base[b]
+                  c = [n for n in names if n.endswith('/' + key)]
+                  return c[0]
+              man = json.loads(decrypt_file(z.read(zpath('index.kdat'))))
+              packs = [it for it in man['items'] if it['kind'] == 'songs']
+              bad = 0
+              total = 0
+              examples = []
+              raw_weird = []
+              pat = collections.Counter()
+              for it in packs:
+                  plain = decrypt_file(z.read(zpath(it['key'])))
+                  ver, count, tbl = struct.unpack_from('<III', plain, 4)
+                  p = 16
+                  for i in range(count):
+                      (n,) = struct.unpack_from('<H', plain, p)
+                      path = plain[p + 2:p + 2 + n].decode('utf-8', 'replace')
+                      p += 2 + n + 16
+                      total += 1
+                      flat = kpak_flat(path)
+                      fname = flat.rsplit('/', 1)[-1]
+                      if fname.startswith(' - ') or fname.startswith('- ') or fname.startswith(' .'):
+                          bad += 1
+                          if len(examples) < 14:
+                              examples.append(f'RAW[{path}] -> FLAT[{fname}]')
+                          stem = path.rsplit('/', 1)[-1]
+                          if ' -  - ' in stem: pat['double-dash'] += 1
+                          elif stem.startswith(' - '): pat['leading-dash'] += 1
+                          elif re.match(r'^\d+\s*-\s*- ', stem): pat['id-then-dash'] += 1
+                          else: pat['other'] += 1
+                      # also track raw stems that never match ID pattern and have no artist sep
+                      if len(raw_weird) < 6 and not re.match(r'^\d+\s*-\s*', path.rsplit('/', 1)[-1]):
+                          raw_weird.append(path)
+              print('total entries:', total, '| bad flats:', bad, '| patterns:', dict(pat))
+              print('--- offender examples (raw -> flat) ---')
+              for e in examples:
+                  print(e)
+              print('--- raw paths not matching ID pattern (first 6) ---')
+              for r in raw_weird:
+                  print(r)
+          except Exception:
+              traceback.print_exc()
+          PYD
+          } > /tmp/summary.txt || true
+
+          {
+            cat /tmp/summary.txt
+            echo "=== done ==="
+          } > /tmp/report.txt || true
+          head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
+
+          python3 - <<'PY' > /tmp/notices.txt
+          import pathlib
+          data = pathlib.Path('/tmp/report-cap.txt').read_text(errors='replace').replace('\n', ' | ')
+          step = 1300
+          for i in range(0, len(data), step):
+              print(f"::notice::app part {i // step}: {data[i:i + step]}")
+          PY
+          cat /tmp/notices.txt
+          echo "::notice::app probe complete ($(wc -c < /tmp/report.txt) bytes raw)"
+
+      - name: Verify catalog release
+        if: ${{ inputs.mode == 'verify' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/bundles /tmp/meta
+          echo "::notice::verify: downloading meta assets"
+          gh release download catalog -R "$GITHUB_REPOSITORY" \
+            -p 'index.json' -p 'catalog-layout.json' -p 'songlist.txt' -p 'kara-index.json' -D /tmp/meta \
+            2>&1 || { echo "::error::meta download failed"; exit 1; }
+          echo "::notice::verify: downloading bundles"
+          gh release download catalog -R "$GITHUB_REPOSITORY" -p '*.zip' -D /tmp/bundles \
+            2>&1 || { echo "::error::bundle download failed"; exit 1; }
+          {
+            echo "=== downloads ==="
+            echo "meta: $(ls /tmp/meta | tr '\n' ' ')"
+            echo "zips: $(ls /tmp/bundles | wc -l) files, $(du -sh /tmp/bundles | cut -f1)"
+          } > /tmp/summary.txt
+          {
+            cat /tmp/summary.txt
+            python3 - <<'PYD' 2>&1
+          import json, os, zipfile, traceback
+          def out(lines):
+              print(chr(10).join(lines))
+          try:
+              layout = json.load(open('/tmp/meta/catalog-layout.json'))
+              index = json.load(open('/tmp/meta/index.json'))
+              songlines = open('/tmp/meta/songlist.txt', encoding='utf-8').read().splitlines()
+          except Exception as e:
+              out(['VERIFY RESULT: FAIL', 'meta load error: %s' % e])
+              raise SystemExit(0)
+
+          lines = []
+          errors = []
+          members = layout.get('members', {})
+          bundles = layout.get('bundles', [])
+          mode = layout.get('mode')
+
+          def midi_struct_ok(b):
+              if len(b) < 14 or b[:4] != b'MThd':
+                  return False, 'no MThd'
+              hlen = int.from_bytes(b[4:8], 'big')
+              if hlen < 6:
+                  return False, 'bad hlen %d' % hlen
+              pos = 8 + hlen
+              chunks = 0
+              while pos + 8 <= len(b):
+                  if b[pos:pos+4] != b'MTrk':
+                      return False, 'bad chunk %r at %d' % (b[pos:pos+4], pos)
+                  clen = int.from_bytes(b[pos+4:pos+8], 'big')
+                  pos += 8 + clen
+                  chunks += 1
+                  if chunks > 100000:
+                      return False, 'too many chunks'
+              if pos != len(b):
+                  return False, 'walk ended %d != %d' % (pos, len(b))
+              if chunks == 0:
+                  return False, 'no tracks'
+              return True, 'tracks=%d' % chunks
+
+          try:
+              want_zips = {b['name'] for b in bundles}
+              zip_names = set(os.listdir('/tmp/bundles'))
+              if want_zips != zip_names:
+                  errors.append('zip set mismatch: missing=%s extra=%s' % (
+                      sorted(want_zips - zip_names)[:5], sorted(zip_names - want_zips)[:5]))
+
+              total_members = 0
+              total_bytes = 0
+              seen = set()
+              mid_ok = 0
+              mid_bad = []
+              struct_checked = 0
+              struct_bad = []
+              zero = []
+              size_bad = []
+              bundle_err = []
+              idx_members = set()
+              idx_bad_files = 0
+
+              for e in index:
+                  idx_members.add(e.get('member'))
+                  if e.get('file', '').rsplit('/', 1)[-1] not in want_zips:
+                      idx_bad_files += 1
+
+              sample_every = 100
+              i = 0
+              for b in sorted(bundles, key=lambda x: x["name"]):
+                  path = '/tmp/bundles/' + b['name']
+                  try:
+                      zf = zipfile.ZipFile(path)
+                  except Exception as ex:
+                      bundle_err.append('%s: open fail %s' % (b['name'], ex))
+                      continue
+                  with zf:
+                      try:
+                          bad = zf.testzip()
+                          if bad:
+                              bundle_err.append('%s: CRC fail %s' % (b['name'], bad))
+                      except Exception as ex:
+                          bundle_err.append('%s: testzip fail %s' % (b['name'], ex))
+                      names_in_zip = set(zf.namelist())
+                      want = {m for m, info in members.items() if info.get('bundle') == b['name']}
+                      if names_in_zip != want:
+                          bundle_err.append('%s: membership miss=%d extra=%d e.g.%s %s' % (
+                              b['name'], len(want - names_in_zip), len(names_in_zip - want),
+                              sorted(want - names_in_zip)[:2], sorted(names_in_zip - want)[:2]))
+                      for info in zf.infolist():
+                          i += 1
+                          total_members += 1
+                          total_bytes += info.file_size
+                          seen.add(info.filename)
+                          if info.file_size == 0:
+                              zero.append('%s:%s' % (b['name'], info.filename))
+                          exp = members.get(info.filename, {}).get('size')
+                          if exp is not None and exp != info.file_size:
+                              size_bad.append('%s: zip=%d layout=%d' % (info.filename, info.file_size, exp))
+                          try:
+                              with zf.open(info) as fh:
+                                  head = fh.read(8)
+                              if info.filename.endswith('.mid'):
+                                  if head[:4] == b'MThd':
+                                      mid_ok += 1
+                                  elif len(mid_bad) < 10:
+                                      mid_bad.append('%s: %s' % (info.filename, head[:4].hex()))
+                              else:
+                                  if head[4:8] != b'ftyp' and len(mid_bad) < 10:
+                                      mid_bad.append('%s: %s' % (info.filename, head.hex()))
+                              if i % sample_every == 0 and info.filename.endswith('.mid'):
+                                  data = zf.read(info)
+                                  ok, why = midi_struct_ok(data)
+                                  struct_checked += 1
+                                  if not ok and len(struct_bad) < 10:
+                                      struct_bad.append('%s: %s' % (info.filename, why))
+                                  elif len(set(data[:2048])) < 20 and len(struct_bad) < 10:
+                                      struct_bad.append('%s: low-entropy head' % info.filename)
+                          except Exception as ex:
+                              if len(mid_bad) < 10:
+                                  mid_bad.append('%s: read fail %s' % (info.filename, ex))
+
+              sl_names = {ln.split(' | ', 1)[-1] for ln in songlines}
+              checks = [
+                  ('mode==bundled', mode == 'bundled'),
+                  ('layout members == zip union', seen == set(members)),
+                  ('index members == layout members', idx_members == set(members)),
+                  ('songlist names == layout members', sl_names == set(members)),
+                  ('member count == index count == %d' % len(members),
+                   total_members == len(members) == len(index)),
+                  ('all index file URLs point at real bundles', idx_bad_files == 0),
+                  ('no zero-byte members', not zero),
+                  ('all sizes match layout', not size_bad),
+                  ('all MIDI/mp4 magic valid (mid=%d)' % mid_ok, not mid_bad),
+                  ('full MIDI structure samples=%d' % struct_checked, not struct_bad),
+                  ('all bundles pass CRC + membership', not bundle_err),
+                  ('no zip-set errors', not errors),
+              ]
+              passed = all(ok for _, ok in checks)
+              lines.append('VERIFY RESULT: ' + ('PASS' if passed else 'FAIL'))
+              lines.append('bundles=%d members=%d member_bytes=%d index=%d songlist=%d' % (
+                  len(bundles), total_members, total_bytes, len(index), len(songlines)))
+              for name, ok in checks:
+                  lines.append('%s %s' % ('OK  ' if ok else 'FAIL', name))
+              for label, lst in (('BUNDLE', bundle_err), ('MAGIC', mid_bad), ('STRUCT', struct_bad),
+                                 ('ZERO', zero), ('SIZE', size_bad), ('ERROR', errors)):
+                  for item in lst[:8]:
+                      lines.append('%s: %s' % (label, item))
+          except Exception:
+              lines = ['VERIFY RESULT: FAIL', 'unhandled: ' + traceback.format_exc().replace(chr(10), ' // ')]
+          out(lines)
+
+          PYD
+            echo "python-exit=$?"
+            echo "=== done ==="
+          } > /tmp/report.txt
+          head -c 13000 /tmp/report.txt > /tmp/report-cap.txt
+          python3 - <<'PY' > /tmp/notices.txt
+          import pathlib
+          data = pathlib.Path('/tmp/report-cap.txt').read_text(errors='replace').replace('\n', ' | ')
+          step = 1300
+          for i in range(0, len(data), step):
+              print(f"::notice::app part {i // step}: {data[i:i + step]}")
+          PY
+          cat /tmp/notices.txt
+          grep -q 'VERIFY RESULT: PASS' /tmp/report.txt
