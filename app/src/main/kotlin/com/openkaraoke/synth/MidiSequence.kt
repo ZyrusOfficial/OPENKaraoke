@@ -59,7 +59,11 @@ class MidiSequence(
          */
         fun parse(bytes: ByteArray): MidiSequence {
             val r = Reader(bytes)
-            if (r.u32() != 0x4D546864) throw IllegalArgumentException("not a MIDI file (no MThd)")
+            val magic = r.u32()
+            if (magic != 0x4D546864) throw IllegalArgumentException(
+                "not a MIDI file (no MThd): magic=0x" + Integer.toHexString(magic) +
+                    " size=" + bytes.size
+            )
             val hlen = r.u32()
             val format = r.u16()
             val ntrks = r.u16()
