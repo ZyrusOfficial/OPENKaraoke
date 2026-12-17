@@ -546,9 +546,25 @@ jobs:
                       dst.write(chunk)
               print("::notice::extracted %s -> %s (%d bytes)" % (cand, out, os.path.getsize(out)))
           PYD
-          # Gate on magic: the app parses these as RIFF SF2 and SQLite.
+          # The USB bundle wraps its big assets in the same KARA container the
+          # song packs use (32-byte header + ChaCha20 payload). Decrypt in place
+          # when needed, then gate on the real magic: RIFF for SF2, SQLite for kdb.
+          python3 -m pip install --quiet cryptography
           python3 - <<'PYD'
-          import sys
+          import struct, sys
+          from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
+          KEY = bytes.fromhex('cb66f8dba48a131556bc26b5c90cc589960923121195e6bc81e1ee3802178a0e')
+
+          def decrypt_container(data):
+              if len(data) < 32:
+                  raise ValueError("too small for KARA header")
+              nonce = struct.unpack_from('<Q', data, 8)[0]
+              plen = struct.unpack_from('<Q', data, 16)[0]
+              if plen != len(data) - 32:
+                  raise ValueError("plen %d != body %d (partial file?)" % (plen, len(data) - 32))
+              enc = Cipher(algorithms.ChaCha20(KEY, struct.pack('<QQ', 0, nonce)), mode=None).encryptor()
+              return enc.update(data[32:32 + plen])
+
           checks = [
               ("/tmp/assets/basic.ksf", b"RIFF"),
               ("/tmp/assets/classic.ksf", b"RIFF"),
@@ -556,11 +572,24 @@ jobs:
           ]
           for path, magic in checks:
               with open(path, "rb") as f:
-                  head = f.read(len(magic))
-              if head != magic:
-                  print("::error::bad magic for %s: %r" % (path, head))
+                  data = f.read()
+              if data[:4] == b"KARA":
+                  try:
+                      plain = decrypt_container(data)
+                  except Exception as ex:
+                      print("::error::decrypt failed for %s: %s" % (path, ex))
+                      sys.exit(1)
+                  if plain[:len(magic)] != magic:
+                      print("::error::decrypted magic wrong for %s: %r" % (path, plain[:16]))
+                      sys.exit(1)
+                  with open(path, "wb") as f:
+                      f.write(plain)
+                  print("::notice::decrypted %s -> %d bytes, magic ok" % (path, len(plain)))
+              elif data[:len(magic)] == magic:
+                  print("::notice::raw magic ok %s (%d bytes)" % (path, len(data)))
+              else:
+                  print("::error::bad magic for %s: %r" % (path, data[:16]))
                   sys.exit(1)
-              print("::notice::magic ok %s" % path)
           PYD
           gh release upload catalog \
             /tmp/assets/basic.ksf \
