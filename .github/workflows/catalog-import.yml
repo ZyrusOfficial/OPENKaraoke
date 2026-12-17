@@ -126,7 +126,7 @@ jobs:
           fi
 
           python3 .github/scripts/build_catalog_index.py
-          if [ -f index.json ]; then
-            gh release upload catalog index.json --clobber
-          fi
-          echo "::notice::index.json published with $(jq 'length' index.json) entries"
+          for f in index.json index.json.gz index.meta.json; do
+            if [ -f "$f" ]; then gh release upload catalog "$f" --clobber; fi
+          done
+          echo "::notice::index published: $(jq -c '{songs, bundles, gz: .indexGz.bytes}' index.meta.json)"
