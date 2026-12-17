@@ -282,7 +282,7 @@ jobs:
 
               sample_every = 100
               i = 0
-              for b in sorted(bundles):
+              for b in sorted(bundles, key=lambda x: x["name"]):
                   path = '/tmp/bundles/' + b['name']
                   try:
                       zf = zipfile.ZipFile(path)
