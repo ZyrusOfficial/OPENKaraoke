@@ -62,6 +62,34 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # The commit-comment excerpt only names the failed tests; the actual
+      # expected/actual values live in the JUnit XML, which the sandbox can
+      # read back through check-run annotations. Emit them on failure.
+      - name: Surface unit test failure messages
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+          found = 0
+          for f in sorted(glob.glob('app/build/test-results/testDebugUnitTest/*.xml')):
+              try:
+                  root = ET.parse(f).getroot()
+              except Exception:
+                  continue
+              for tc in root.iter('testcase'):
+                  for tag in ('failure', 'error'):
+                      for el in tc.iter(tag):
+                          found += 1
+                          msg = (el.get('message') or (el.text or '') or '').strip()
+                          msg = ' // '.join(msg.splitlines())[:700]
+                          cls = (tc.get('classname') or '').split('.')[-1]
+                          name = tc.get('name')
+                          print(f"::error title=Test failed::{cls}.{name}: {msg}")
+          if found == 0:
+              print('::warning::test task failed but no JUnit XML failure elements were found')
+          PY
+
       - name: Android Lint (minSdk 28 compatibility gate)
         run: |
           set -o pipefail

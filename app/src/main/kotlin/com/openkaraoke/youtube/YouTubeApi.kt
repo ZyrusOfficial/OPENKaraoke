@@ -474,7 +474,8 @@ object SearchRanker {
             .replace(Regex("\\s+"), " ")
             .trim()
 
-    private fun normalise(text: String): String =
+    /** Exposed so the local catalog ranker normalizes identically to YouTube results. */
+    fun normalise(text: String): String =
         fold(text)
             // Apostrophes are dropped, not split: `dont` must match *Don't*.
             .replace(Regex("[’'`´]"), "")

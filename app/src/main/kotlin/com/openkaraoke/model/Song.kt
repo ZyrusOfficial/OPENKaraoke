@@ -90,6 +90,13 @@ data class RoomState(
      * so it survives a reconnect like every other field.
      */
     val lastAdvance: String? = null,
+    /**
+     * A guest's message to the TV stage ("Happy birthday!"), shown as a banner
+     * until the host clears it a few seconds later. Empty = nothing on screen.
+     */
+    val stageMessage: String = "",
+    /** Bumped on every send: re-shows identical text and invalidates stale clears. */
+    val stageMessageAtMs: Long = 0,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     val guestCount: Int
@@ -146,6 +153,10 @@ sealed class ClientToHost {
     data class SetVolume(val level: Float, val guestId: String) : ClientToHost()
     @Serializable
     data class MicToggle(val isOn: Boolean, val guestId: String) : ClientToHost()
+
+    /** Show [text] on the TV stage for a few seconds (the videoke message board). */
+    @Serializable
+    data class ShowMessage(val guestId: String, val text: String) : ClientToHost()
     @Serializable
     data class SearchSongs(val query: String, val requestId: String, val guestId: String) : ClientToHost()
 

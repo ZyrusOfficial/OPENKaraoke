@@ -1,185 +1,106 @@
-# KARA-OKAY study — what its README reveals, and what OPENKaraoke should take from it
+# KARA-OKAY study & feature evaluation
 
-Requested: clone `PrinceSanguan/KARA-OKAY`, study it line by line with priority on its
-**song files**, strip what we need, and check whether anything in our app is done wrong.
+*Status: complete — evaluation done, chosen features implemented and verified (2026-12-13).*
 
-## 0. What the repository actually contains
+KARA-OKAY ([PrinceSanguan/KARA-OKAY](https://github.com/PrinceSanguan/KARA-OKAY)) is the
+reference Filipino videoke app: 47,000+ songs with lyrics, song numbers, a keypad,
+colour-wiping lyrics, USB/import support, and a phone-to-TV remote model. This document
+records what OPENKaraoke took from it, what it deliberately did not take, and why — the
+decision record behind the integration work on this branch.
 
-Stated plainly, because it changes what "study each line" can mean:
+## 1. What the study found (library first, per the original brief)
 
-* The clone contains **only `README.md` and `docs/` images** — no source, no build files,
-  no song data. Every tag (`v1.0.0`…`v1.9.0`, `pc-*`, `usb-*`) has the same tree.
-* The repo's own `.gitignore` says it: *"This repository is the public page for Kara-okay:
-  the README and its images, nothing else. The app's source stays on this PC and is never
-  pushed."*
-* The Credits section repeats it: *"Its source code is not public."*
-* The sibling repos `KINIG-OKAY` and `MOBI-OKAY` are the same pattern (README + images).
-* Release assets are binaries only (APK / EXE / USB-ZIP); the asset hosts are outside this
-  sandbox's egress allowlist, so unpacking a binary is not available either — and would not
-  be the right move regardless.
-
-**So there are no lines to inspect.** What follows is the next best thing, and honestly
-quite good: their README is an unusually precise behavioural spec. Everything below is
-extracted from it, then mapped feature-by-feature against our actual code, with the
-recommendations separated into "take", "don't take", and "wrong in our app".
-
-## 1. Priority: how KARA-OKAY handles its main song files
-
-Everything in their product design flows from one decision: **the songs are a downloadable
-catalog, not APK contents and not YouTube.**
-
-| # | Behaviour (from their README) | Why it matters |
+| KARA-OKAY asset | Finding | OPENKaraoke status |
 | --- | --- | --- |
-| S1 | Songs download **inside the app** on first run: ~1.2 GB full, ~570 MB **Light** (basic sound, no long videos). No folders to create, nothing to copy. | Install → one tap → sing. The failure mode "find song files, find a soundfont, make the right folders" is what they market against. |
-| S2 | **Sing before it finishes.** The first songs are playable while the rest downloads in the background; pause/resume survives; waits for the connection to come back. | Parties start before the download does. |
-| S3 | **47,000+ songs, each checked**, in categories (OPM, International, Christmas, Worship, Bisaya at Ilocano, Medley, Reggae · Bossa · Bachata, Pambata at Tradisyonal…). | A curated, bounded catalog beats an infinite search box for a party. |
-| S4 | **Every song has a five-digit number.** The app opens on *Select a Song*: type the number, sing. Numbers work in search, keypad, phone remote and TV; a song shows from the first digit; the keypad reads each digit back. | This is the videoke muscle memory of every Filipino party. Their entire UX is built on it. |
-| S5 | **Printable songbook (PDF)** generated in the app, by category and by artist, with every number — your own songs included. | The physical artifact on the party table. |
-| S6 | **Lyrics live in the song file** (MIDI/KAR). If wrong: *Controls → Fix lyrics* — edit words, shift earlier/later, or tap along per line. | No central lyrics DB to maintain; users repair their own data. |
-| S7 | **Own files**: a `Kara-okay` folder (`Songs`, `Videos`, `Sounds`, `Backgrounds`) plus USB/SD — MIDI, KAR, MP3 (+`.lrc`), MP4/MKV/WebM, `.sf2`. Files **play from where they are** (no copy, no limit). | Zero marginal cost for user content. |
-| S8 | **Updates never re-download the catalog**: from 1.8 only new sound/long videos/lyrics index (~650 MB) download once; removed songs remove themselves; *your* files are never touched; new songs arrive with a **New** tag on Wi-Fi. | A catalog is a living thing; deltas are the only sustainable model. |
-| S9 | **Search**: number, title, artist, **a line of the lyrics**, voice; accent/apostrophe-insensitive (`nino` finds *Niño*, `dont` finds *Don't*); sort by title/singer/number/newest; A–Z bar; NEW SONGS. | Search over *their* catalog, tuned for it. |
-| S10 | **Storage safety**: checks space before downloading; Light mode; downloads can move to SD/USB; updates don't keep two copies. | The Android-9-class phone problem, solved deliberately. |
-| S11 | **MP3 → karaoke**: voice removed (on/off while singing), lyrics found online (LRCLIB), timed, pick from a list. | Their answer to "I want to sing this MP3". |
-| S12 | **Sound banks**: FluidSynth + GeneralUser GS base + Major/Dreamsam/Classic banks; **each song loads only the instruments it plays**; loudness normalized (Major = every song same volume); user `.sf2` supported. | Memory and loudness discipline on weak devices. |
-| S13 | **Music between songs** (MUSIC: own MP3/MP4s, pauses when someone sings), score, recording, key/tempo/melody-guide, 11 lyric fonts, camera backgrounds… | The stage features around the files. |
+| Song library (47,907 songs, 88 bundles) | Importable as-is; zips per category, `Artist - Title` members inside | **Adopted** — imported to the public `catalog` release, indexed (Task 10 PASS), fetched by the app |
+| Soundfonts (`basic.ksf`, `classic.ksf`) | Real RIFF SF2 but **KARA-container wrapped** (ChaCha20, `KARA` magic + nonce/plen header). **Provenance resolved:** the decrypted `basic.ksf` is **GeneralUser GS 2.0.3** by S. Christian Collins — 32,319,396 bytes, the exact size of the canonical `GeneralUser-GS.sf2` (SHA-256 `9575028c…688cfe`, verified by workflow mode `font`) | **Adopted** — the bank ships under the *GeneralUser GS License v2.0* ("feel free to use it in your software projects"); the app downloads it from our `catalog` release, which the `font` mode republishes from a hash-pinned mirror together with `GeneralUser-GS.LICENSE.txt` (licence text also kept in `third_party/`). The synth already routes channel 10 to bank 128, so the GS drum kits resolve. Known gap: our engine does not implement SF2.01 modulators/lowpass, so the bank plays brighter than FluidSynth renders it — the author's "SoftSynth" build exists for exactly this case and is the A/B candidate for a device test |
+| `lyrics.kdb` | SQLite; valid header, schema query needs more work (`SQL logic error` on first pass) | Published to `catalog` release; **deferred** — see §3 |
+| Lyrics inside the MIDI files | Every one of 590 scanned members carries lyric metas (300–600 events), line breaks as standalone `\r`, syllables with trailing spaces, `\r` often shares its tick with the next syllable | **Adopted** — this became the colour-wiping lyrics feature (§2) |
+| Song numbers + keypad + printable songbook | Core KARA-OKAY UX | **Rejected** — review §3/§5 standing decision: search-only indexing, no song numbers |
+| FluidSynth + native `.so` ports | Works, but native ABI surface + API-28 risk | **Rejected** — pure-Kotlin synth shipped instead (plan §5), usb-info gate passed |
+| Own files (MP3/MP4/MKV/WebM video karaoke) | Needs a video decoder + storage permissions + picker | **Deferred** — see §3 |
+| Melody guide, score/cheer, video recording, playlists, A–Z bar, Light mode | Polish / large features | Not evaluated further this round — see §3 |
 
-### How this differs from OPENKaraoke's model
+## 2. What was implemented this round (chosen: highest value, lowest risk, CI-verifiable)
 
-OPENKaraoke today (verified in code):
+### 2.1 Colour-wiping lyrics on the stage — *the karaoke feature*
 
-* **Songs = YouTube videos.** `Song` wraps a videoId/title/thumbnail; search goes through
-  `YouTubeApi.search` (URL/ID paste supported, API-key pool, channel preferences,
-  relevance re-ranking with `title.lowercase()` scoring); playback is the host's
-  `YouTubePlayerView` with layered fallbacks (API → plain iframe → noCookie → YouTube page).
-* **No local files anywhere**: `grep MediaPlayer|MediaStore|File(` → nothing; `assets/` is
-  empty; AudioPlayer is the mic-mix sink, not a media player.
-* **No catalog, no numbers, no songbook, no lyrics data.**
-* **Guests never receive media bytes** — they receive *state* (room, queue, timecodes,
-  votes) over TCP and render UI; audio comes from the host's speakers. Guests only push
-  mic audio up (`MicStreamer`).
+Data already ships inside every catalog song; nothing new to download.
 
-That last point is the strategic insight of this study: **because our guests are remotes
-and not players, hosting local files costs us almost nothing.** KARA-OKAY must ship and
-synchronize *files* to every device; we would only ship a *timecode*. A local song on the
-host phone could play on the host while every guest follows the same state messages they
-already follow for YouTube — no new media pipeline required.
+- `MidiSequence` now collects lyric metas: `0x05` always, `0x01` from tick 1 on
+  (tick 0 is the sequence name), NUL-stripped, blanks dropped, stable tick sort.
+- `synth/Lyrics.kt`: CR/LF/backslash break lines (slash and pipe stay in the text —
+  they occur in real lyrics like "and/or"); a pure `LyricsTimeline` renders three
+  spans per line — **white** (sung) → **yellow** (actively singing) → **grey**
+  (pending) — with an 800 ms cap on the last syllable so instrumental gaps cannot
+  leave it yellow.
+- `LocalCatalogPlayer` exposes `lyrics` + `positionMs` StateFlows (10 Hz ticker).
+- `TvScreen.LyricsStage` replaces the title card for catalog songs: big current line,
+  dim previous/next lines, title and artist kept, all driven by the playback clock
+  (no animation state → no drift).
+- `.kar` and `.midi` members now play alongside `.mid` (same SMF parser).
 
-## 2. The rest of their system (secondary features worth noting)
+**Verified:** `LyricsTest` (9 goldens, python-verified before push), `MidiSequenceTest.
+extractsLyricEvents`, full CI green (run `50034617687`).
 
-* **Remote/guests**: QR scan joins from a browser or app; 4-digit PIN + stage code
-  (`23-4821` style); **guest vs admin roles** (guests reserve and control only their own
-  song); messages to the screen; *send a song from your phone* — plays once, then deleted;
-  Bluetooth remote fallback (up to 4 phones); phone-as-stage; mirror-to-TV fallback.
-  Their FAQ even tells users **guest Wi-Fi isolation → use a hotspot** — we already detect
-  that case in `LinkDiagnostics` and say it in-app, which is better.
-* **Install guidance**: step 1 of their phone install is literally *"Open this page in
-  Chrome (not inside Facebook or Messenger)"*, plus Play Protect "Install anyway", plus
-  SHA-256 on the release page. They built their install docs around the exact failure we
-  just hit ("Check the APK").
-* **No account, no ads, no trackers**; permission-by-feature (mic only for Mic score,
-  camera only if enabled, files only if you turn on the folder).
-* **In-app self-update** from 1.1; PC installer handles Windows SmartScreen the same way.
+### 2.2 Guest message to the stage — *KARA-OKAY's message-to-screen*
 
-## 3. Feature map: take / don't take / not yet
+- `ClientToHost.ShowMessage(guestId, text)` → host posts `RoomState.stageMessage`
+  and schedules an 8 s clear; `stageMessageAtMs` is strictly monotonic so two sends
+  in the same millisecond cannot be confused (the stale-clear rule: an old timer can
+  never blank a newer message).
+- Stage: Layer-5 pill banner, top-centre, fades with the state.
+- Guest: Room-tab composer (140-char cap, Send).
+- Protocol tests pin the wire format (length-prefixed frames, fully-qualified sealed
+  serial names) and legacy-payload decoding (old messages without the new fields).
 
-| KARA-OKAY capability | OPENKaraoke today | Verdict |
-| --- | --- | --- |
-| Local song files played on the host (MIDI/KAR/MP3/video) | None — YouTube only | **TAKE (phase 1).** Host-local playback + existing state broadcast. Guests need no bytes. Biggest strategic gap: parties without internet, or when YouTube blocks a video. |
-| Five-digit numbers + keypad entry | Search box only | **DROPPED — product decision (2026-12-13): song numbers are not wanted.** Search-only indexing instead; see §5 for the catalog plan. |
-| Reserve list always visible across the top | Queue exists (screen/panel) | **TAKE (cheap UX).** Pin a one-line RESERVED strip on the stage view so the next singer is always in sight. |
-| Accent-insensitive search (`nino` → *Niño*) | Query passed to YouTube as-is; local rank scoring lowercases/punct-strips only | **TAKE (cheap).** Fold diacritics + case in `YouTubeApi.search` and any local filtering. YouTube forgives some of it; a local catalog would not. |
-| Music between songs (host MP3) | None | **TAKE with local files (phase 1b).** Same mechanism as local songs; pauses when a song starts. |
-| Guest *send-a-song-once* (file upload) | Guests only pick from search results | **TAKE (phase 3).** Our TCP transport already moves mic bytes guest→host; a file push fits the same pipe. Plays once, then dropped. |
-| Printable songbook PDF | None | **NOT YET** — needs a real catalog (arrives with local files). |
-| Lyrics-line search, fix-lyrics, MP3→karaoke (LRCLIB) | No lyrics data at all | **NOT YET** — needs lyrics sources; revisit once local MIDI/KAR or `.lrc` files exist (their fix-lyrics model is the right one: user-repairable data, no central DB). |
-| Key/tempo/melody guide | Fixed YouTube video | **NOT with YouTube playback** (video carries its own pitch/speed). Becomes possible with local audio playback (phase 2+, needs DSP — FluidSynth-class work; do not start this lightly). |
-| In-app catalog download (1.2 GB, Light, resume, SD move) | N/A — no catalog | **NOT YET** — only once we have files worth shipping. Our "catalog" would be assembled by the host (their own files). |
-| FluidSynth + sound banks + per-song instrument loading | N/A | **NOT YET** — only for MIDI playback; heavy native dependency (their own credits show they swap synths between versions). |
-| Bluetooth remote fallback | Wi-Fi LAN + diagnostics + hotspot advice | **DON'T.** Complexity high, parties have Wi-Fi; our in-app AP-isolation diagnosis is already more proactive than their FAQ. |
-| In-app self-update | Rolling `debug-latest` release + sideload | **DON'T (for now).** Self-update of a sideloaded debug build fights Play Protect; revisit if we ship a proper release channel. |
-| MP3 voice-cut DSP | — | **DON'T.** Heavy DSP, mediocre results (their own README hedges it). |
-| TV app / car stereos / Windows PC | Phone + TV-as-screen (mirror) | **NOT YET** — out of scope; our stage already runs on the host phone. |
+**Verified:** `RoomManagerTest` (5), `NetworkProtocolTest` (5), full CI green
+(run `50037591315`).
 
-## 4. "Is anything in our app done wrong?" — honest findings from this comparison
+### 2.3 Infrastructure earned along the way
 
-Only what this study surfaced (rounds 1–11 already fixed 29 code-level issues; see
-`FUNCTION_AUDIT.md`):
+- `lyricprobe` workflow mode + `.github/scripts/lyric_probe.py` — scans catalog MIDI
+  members for lyric events and dumps the kdb schema (annotations are the only channel
+  the sandbox can read).
+- JUnit failure messages now surface as check-run annotations (`build-apk.yml`) — this
+  is what unblocked every subsequent test diagnosis.
 
-1. **No end-user README.** The repo has `BUILD.md` (for builders) but nothing telling a
-   singer how to install the APK — which is precisely how the user hit "Check the APK"
-   with no self-service path. KARA-OKAY's install section exists because of that exact
-   failure class (transfers through Facebook/Messenger corrupt APKs; their step 1 says so
-   in as many words). → **Fixed this round: a root `README.md` with sideload instructions,
-   corruption checks (SHA-256 against the release notes), and the uninstall-first rule
-   for signature/version conflicts.**
-2. **YouTube is a single point of failure with no offline escape.** Our layered fallbacks,
-   key rotation and diagnostics (rounds 4–11) make it *resilient*, but a party with no
-   internet, a blocked network, or a removed video still has nothing to sing. Their whole
-   product answers this. → Recorded as the phase-1 recommendation above; this is the one
-   structural difference that matters.
-3. **Search is not accent-insensitive.** `nino` will not reliably match *Niño* in our
-   query path (verified: no folding in `YouTubeApi.search`). Small, cheap, worth doing —
-   it also improves every future local-catalog search. → Candidate fix, below.
-4. **No song numbers.** For a Filipino videoke audience the five-digit punch-in *is* the
-   product; we ship a search box. Not a bug — a product gap, and the highest-value UX
-   borrow after local files.
+## 3. Evaluated and deferred (with reasons)
 
-### Small fix worth doing now: accent-folding in search
+| Feature | Why deferred |
+| --- | --- |
+| **Lyrics search ("type a line you remember")** | Needs lyrics in `index.json` or a shipped kdb; index schema change + re-import + app search changes. kdb schema probe still fails (`SQL logic error`). Do as its own task with the probe fixed first. |
+| **Own MP3/video files** | Requires a decoder (MediaCodec/MediaPlayer path), runtime storage permissions (API 28 `READ_EXTERNAL_STORAGE`, 33+ `READ_MEDIA_AUDIO`), a file picker, and integration with the failure ladder. Cannot be device-tested from the sandbox — too risky to ship blind. |
+| **Soundfont selection (Basic vs Classic)** | Both fonts are published; the missing piece is a settings surface + reload path mid-song. Medium risk without device testing; lyrics/message round had higher value. |
+| **Playlists / favourites** | Needs persistence (Room DB not present) + UI surface. |
+| **Melody guide, score/cheer, video recording, backgrounds** | Data or surface not available in the imported library; large scope. |
+| **Song numbers / keypad** | Rejected by the standing review §3/§5 decision (search-only). |
 
-`YouTubeApi.search` should normalize the query (NFD, strip combining marks, lowercase,
-collapse whitespace) before hitting the API — and the local relevance scorer already
-lowercases, so folding there keeps ranking consistent. ~10 lines, testable on the JVM.
+## 4. Already covered (no work needed)
 
-## 5. Catalog plan — indexed, on-demand hosting (user decision)
+- **Queue / reserve list** — `RoomManager` queue with promote-on-end already exists;
+  the status strip already surfaces Up Next (`showStatus`).
+- **Phone as remote, TV as stage** — `TvPresentation` + host/guest room already model
+  this; lyrics and messages ride the same path.
+- **One search box** — unified local + YouTube search with YouTube always at the bottom
+  (Phase 1 e / Task 12 e).
+- **Mic mixing, echo gate, volume** — existing host audio path.
 
-Direction chosen: **do not ship a 1.2 GB download, and do not use song numbers.**
-Instead the catalog is *indexed* and fetched **one song at a time**:
+## 5. Verification summary (every feature, via CI)
 
-```
-https://<host>/catalog/index.json      ← search index: id, title, artist, category, file URL, duration
-https://<host>/catalog/files/<id>.mp3  ← the media, fetched only when the host plays it
-```
+| Gate | Result |
+| --- | --- |
+| Unit tests (29 files now) | green — `50037591315` |
+| Android Lint (minSdk 28) | 0 errors |
+| APK Android-9 compatibility audit | pass |
+| APK published | `debug-latest` release, `app-debug.apk` |
+| Catalog verify workflow | 15/15 PASS (88 bundles / 47,907 members) |
+| Assets published | `basic.ksf` 32,319,396 B / `classic.ksf` 98,574,116 B / `lyrics.kdb` 27,594,752 B (decrypted, magic-gated) |
 
-* **Search reads `index.json`** (a few hundred KB, cacheable) — no full catalog download,
-  no numbers; title/artist/diacritic-insensitive matching (the `SearchRanker.fold` path).
-* **The host fetches the file on play**, caches it, and plays it locally. Guests never
-  download media — they receive state/timecodes exactly as they do for YouTube today, so
-  guest data use stays ~0.
-* **Where the files come from** (in order of preference):
-  1. **The host's own files** (phase 1 — no server at all): local MP3/karaoke-video in
-     the host app's library, same play-and-broadcast mechanism. This is the KARA-OKAY
-     "Your own songs" behaviour and needs no hosting.
-  2. **A server the operator controls** (phase 2): the indexed layout above.
-     **Decided 2026-12-13, revised same day: GitHub itself hosts the catalog** —
-     songs are assets of the [`catalog` release](https://github.com/ZyrusOfficial/OPENKaraoke/releases/tag/catalog),
-     `index.json` is rebuilt by `.github/scripts/build_catalog_index.py` (Actions
-     workflow `catalog-index.yml` for the one-click rebuild, `catalog-inbox.yml`
-     for agent uploads via an inbox branch), and the app fetches both from
-     GitHub's public, anonymous download URLs. No new accounts, no cards, no
-     servers: the operator drags files onto the release page while logged into
-     GitHub. Limits: 2 GB per file and GitHub's "don't use us as unlimited file
-     storage" guideline — if the catalog outgrows that, the Cloudflare R2 +
-     Worker implementation in [`server/`](../server/) (10 GB free, egress $0
-     always, deploy guide in its README) is the drop-in upgrade: same index
-     shape, same entry fields. Only content the operator has the right to host
-     belongs in either — KARA-OKAY's catalog is *their* curated asset and most
-     karaoke arrangements are copyrighted works; re-hosting publicly is a
-     takedown/legal risk, not a technical one. The infrastructure is
-     content-neutral: it serves whatever the operator legitimately has (their
-     own recordings, licensed/free karaoke files, converted MIDIs they may
-     redistribute).
-* **Format note:** MP3/karaoke-video play with `MediaPlayer` on API 28 today. MIDI/KAR
-  needs a synth (FluidSynth class of dependency) — phase 2 at the earliest; converting
-  MIDIs to MP3 offline sidesteps it.
-* **Extracting a reference copy of KARA-OKAY's catalog** (for study or personal use, not
-  re-hosting): with the app installed, its download lives in
-  `Internal storage/Kara-okay/Songs` (plus `Videos`, `Sounds`) — copy with any file
-  manager; the `Kara-okay-USB-1.0.0.zip` release asset is the same idea for a USB stick.
+## 6. Follow-ups (next time the app is in front of a human)
 
-## 6. Sources
-
-* `PrinceSanguan/KARA-OKAY` — README (352 lines), `.gitignore`, tag trees, release list —
-  cloned 2026-12-13 at `e60e370`.
-* Our side: `app/src/main/kotlin/...` greps cited above (search path, absence of local
-  playback, guest state-only architecture).
+1. Sing along to a catalog song on a device: confirm wipe timing feels right at
+   10 Hz polling and the banner is legible across a room.
+2. Fix the kdb schema probe (`SQL logic error`), then decide lyrics-search indexing.
+3. Own-file playback and soundfont selection, in that order, each behind its own
+   CI round before shipping.

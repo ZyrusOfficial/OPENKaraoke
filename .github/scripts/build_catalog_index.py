@@ -1,26 +1,38 @@
 #!/usr/bin/env python3
 """Rebuild the karaoke catalog index from the `catalog` release's assets.
 
-The `catalog` release is the storage: songs are its assets, uploaded either
-through GitHub's web UI (drag & drop while logged in) or with `gh release
-upload`. This script turns those assets into the `index.json` the app reads:
+Emits three files (format v1, the "slim" index — see
+docs/CATALOG_INTEGRATION_PLAN.md §1):
 
-    { id, title, artist, category, file, ext, size, uploadedAt }
+    index.json       {"v":1,"m":"bundled","importedAt":…,
+                      "b":[downloadUnitUrl, …],
+                      "s":[[title, artist, bIdx, size, ext], …]}   ~2.1 MB
+    index.json.gz    gzip level 9 of the exact index.json bytes
+                     (mtime pinned to 0 → content-stable sha256)     ~550 KB
+    index.meta.json  {songs, bundles, indexGz:{bytes, sha256}, …}    ~200 B
 
-Metadata comes from the asset itself — `file` is GitHub's own download URL
-(public, anonymous, HTTPS), the title/artist are parsed from the asset name
-using the `Artist - Title.ext` convention, and the category is the first
-label on the asset if one is set.
+Rows are sorted by title.lower(). Per-row `file`/`member`/`id`/`category`
+are not stored: URL = b[bIdx], member = "artist - title.ext" (title alone
+when artist is empty — the exact inverse of parse_name / kpak_flat, proven
+by the verify workflow's set-equality check), category derives from the
+bundle name.
 
-Runs anywhere python3 exists; in CI it uses GITHUB_TOKEN, locally it falls
-back to unauthenticated reads (fine for a public repo).
+Metadata comes from catalog-layout.json when present (bundled mode),
+otherwise from the release assets themselves (flat mode — each asset is its
+own download unit). Runs anywhere python3 exists; in CI it uses
+GITHUB_TOKEN, locally it falls back to unauthenticated reads (fine for a
+public repo).
 """
+import gzip
+import hashlib
+import io
 import json
 import os
 import re
 import sys
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 
 TAG = "catalog"
 REPO = os.environ.get("GITHUB_REPOSITORY", "ZyrusOfficial/OPENKaraoke")
@@ -51,7 +63,11 @@ def parse_name(filename: str):
     return base.strip() or filename, None
 
 
-META_ASSETS = {"index.json", "catalog-layout.json"}
+# Never index meta assets — in either mode.
+META_ASSETS = {
+    "index.json", "index.json.gz", "index.meta.json",
+    "catalog-layout.json", "songlist.txt", "kara-index.json",
+}
 
 
 def fetch_asset(asset: dict):
@@ -86,6 +102,51 @@ def load_layout(release: dict):
     return None
 
 
+def to_slim(entries, mode: str, imported_at):
+    """Fat per-song dicts -> v1 slim structure (URL table + tuple rows).
+
+    `entries` must already be sorted by title.lower(); rows keep that order.
+    """
+    urls, uidx, rows = [], {}, []
+    for e in entries:
+        u = e["file"]
+        i = uidx.get(u)
+        if i is None:
+            i = uidx[u] = len(urls)
+            urls.append(u)
+        rows.append([e["title"], e["artist"] or "", i, int(e.get("size") or 0), e["ext"]])
+    return {"v": 1, "m": mode, "importedAt": imported_at, "b": urls, "s": rows}
+
+
+def write_outputs(slim: dict, entries) -> dict:
+    """Write index.json / index.json.gz / index.meta.json; return the meta."""
+    payload = json.dumps(slim, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    with open("index.json", "wb") as out:
+        out.write(payload)
+
+    buf = io.BytesIO()
+    # mtime=0 keeps the gz bytes (and therefore the meta sha256) content-stable.
+    with gzip.GzipFile(fileobj=buf, mode="wb", compresslevel=9, mtime=0) as gz:
+        gz.write(payload)
+    gz_bytes = buf.getvalue()
+    with open("index.json.gz", "wb") as out:
+        out.write(gz_bytes)
+
+    meta = {
+        "v": 1,
+        "mode": slim["m"],
+        "songs": len(slim["s"]),
+        "bundles": len(slim["b"]),
+        "importedAt": slim.get("importedAt"),
+        "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "index": {"bytes": len(payload)},
+        "indexGz": {"bytes": len(gz_bytes), "sha256": hashlib.sha256(gz_bytes).hexdigest()},
+    }
+    with open("index.meta.json", "w", encoding="utf-8") as out:
+        json.dump(meta, out, ensure_ascii=False, separators=(",", ":"))
+    return meta
+
+
 def main() -> int:
     try:
         release = api(f"/repos/{REPO}/releases/tags/{TAG}")
@@ -97,8 +158,9 @@ def main() -> int:
 
     layout = load_layout(release)
     entries = []
+    bundled = bool(layout and layout.get("mode") == "bundled")
 
-    if layout and layout.get("mode") == "bundled":
+    if bundled:
         # Songs live inside bundle zips; layout maps id -> bundle + member.
         bundle_urls = {b["name"]: b["url"] for b in layout.get("bundles", [])}
         for song_id, info in layout.get("members", {}).items():
@@ -112,9 +174,7 @@ def main() -> int:
                     "id": song_id,
                     "title": title,
                     "artist": artist,
-                    "category": info.get("category"),
                     "file": bundle_url,  # download the bundle, take .member
-                    "member": song_id,
                     "ext": ext,
                     "size": info.get("size", 0),
                     "uploadedAt": layout.get("importedAt"),
@@ -136,7 +196,7 @@ def main() -> int:
                     "title": title,
                     "artist": artist,
                     "category": categories.get(name) or (labels[0] if labels else None),
-                    "file": asset["browser_download_url"],  # public, anonymous, forever
+                    "file": asset["browser_download_url"],  # public, forever
                     "ext": ext,
                     "size": asset["size"],
                     "uploadedAt": asset["created_at"],
@@ -144,10 +204,15 @@ def main() -> int:
             )
 
     entries.sort(key=lambda entry: entry["title"].lower())
-    # Compact: at 47k+ entries pretty-printing doubles the file for no benefit.
-    with open("index.json", "w", encoding="utf-8") as out:
-        json.dump(entries, out, ensure_ascii=False, separators=(",", ":"))
-    print(f"indexed {len(entries)} file(s) -> index.json")
+    uploaded = [e.get("uploadedAt") for e in entries if e.get("uploadedAt")]
+    imported_at = max(uploaded) if uploaded else None  # ISO strings sort chronologically
+
+    slim = to_slim(entries, "bundled" if bundled else "flat", imported_at)
+    meta = write_outputs(slim, entries)
+    print(
+        f"indexed {meta['songs']} song(s) across {meta['bundles']} download unit(s) -> "
+        f"index.json ({meta['index']['bytes']} B), index.json.gz ({meta['indexGz']['bytes']} B)"
+    )
     return 0
 
 
