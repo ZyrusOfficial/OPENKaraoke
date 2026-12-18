@@ -110,6 +110,8 @@ class CatalogRepository(context: Context) {
         const val INDEX_GZ_URL = "$RELEASE_BASE/index.json.gz"
         const val META_URL = "$RELEASE_BASE/index.meta.json"
         const val SOUND_FONT_URL = "$RELEASE_BASE/basic.ksf"
+        /** APK-internal copy of the same file; CI populates app/src/main/assets. */
+        const val SOUND_FONT_ASSET = "basic.ksf"
 
         fun gunzip(bytes: ByteArray): ByteArray {
             val inp = java.util.zip.GZIPInputStream(bytes.inputStream())

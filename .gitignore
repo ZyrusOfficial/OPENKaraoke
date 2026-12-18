@@ -66,3 +66,6 @@ Thumbs.db
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Bundled soundfont: downloaded hash-verified by CI at build time, never committed
+app/src/main/assets/basic.ksf

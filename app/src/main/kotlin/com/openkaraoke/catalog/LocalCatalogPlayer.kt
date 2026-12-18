@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -36,8 +37,10 @@ import java.util.concurrent.TimeUnit
  * All callbacks arrive on the main thread. The controller owns no Compose state
  * - MainActivity wires the callbacks to RoomManager/broadcast/advance.
  *
- * The soundfont is fetched once from the `catalog` release, memory-mapped, and
- * held for the process lifetime; only the index and song bodies re-fetch.
+ * The soundfont ships inside the APK (hash-verified GeneralUser GS, bundled by
+ * CI), is copied into the cache on first use, then memory-mapped for the
+ * process lifetime; the `catalog` release download only serves builds that
+ * were assembled without the bundled asset.
  */
 class LocalCatalogPlayer(context: Context) {
 
@@ -221,16 +224,20 @@ class LocalCatalogPlayer(context: Context) {
             soundFont?.let { return it }
             val file = File(appContext.cacheDir, "catalog/soundfont.ksf")
             if (!file.exists() || file.length() == 0L) {
-                val part = File(file.parentFile, "soundfont.ksf.part")
-                val req = Request.Builder().url(CatalogRepository.SOUND_FONT_URL).build()
-                val bytes = client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} for soundfont")
-                    resp.body?.bytes() ?: throw IllegalStateException("empty soundfont body")
-                }
-                part.writeBytes(bytes)
-                if (!part.renameTo(file)) {
-                    part.copyTo(file, overwrite = true)
-                    part.delete()
+                // The APK ships the hash-verified GeneralUser GS; the release
+                // download only serves builds without the bundled asset.
+                if (!copyBundledSoundFont(file)) {
+                    val part = File(file.parentFile, "soundfont.ksf.part")
+                    val req = Request.Builder().url(CatalogRepository.SOUND_FONT_URL).build()
+                    val bytes = client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} for soundfont")
+                        resp.body?.bytes() ?: throw IllegalStateException("empty soundfont body")
+                    }
+                    part.writeBytes(bytes)
+                    if (!part.renameTo(file)) {
+                        part.copyTo(file, overwrite = true)
+                        part.delete()
+                    }
                 }
             }
             // Memory-map: the sample bank stays out of the heap.
@@ -245,10 +252,38 @@ class LocalCatalogPlayer(context: Context) {
         }
     }
 
+    /** Copies the APK-bundled soundfont into [file]; false when not bundled. */
+    private fun copyBundledSoundFont(file: File): Boolean =
+        copyBundled({ appContext.assets.open(CatalogRepository.SOUND_FONT_ASSET) }, file)
+
     private fun unmapSoundFont() {
         soundFont = null
         soundFontMap = null
         runCatching { soundFontRaf?.close() }
         soundFontRaf = null
+    }
+}
+
+/**
+ * Installs the bundled soundfont asset at [file] atomically (part file, then
+ * rename). Returns false - leaving no part file behind - when the asset is
+ * missing or unreadable, so callers fall back to the release download. Kept
+ * as a top-level function so unit tests can drive it without a Context.
+ */
+internal fun copyBundled(openAsset: () -> InputStream, file: File): Boolean {
+    file.parentFile?.mkdirs()
+    val part = File(file.parentFile, "soundfont.ksf.part")
+    return try {
+        openAsset().use { input ->
+            part.outputStream().use { out -> input.copyTo(out) }
+        }
+        if (!part.renameTo(file)) {
+            part.copyTo(file, overwrite = true)
+            part.delete()
+        }
+        true
+    } catch (e: Exception) {
+        part.delete()
+        false
     }
 }

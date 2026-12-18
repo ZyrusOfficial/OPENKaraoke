@@ -178,6 +178,21 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # The soundfont is fixed (GeneralUser GS, hash-pinned) and "doesn't
+      # change much", so it ships inside the APK for offline first launch.
+      # CI downloads it from the catalog release and refuses to build when
+      # the hash does not match the canonical file.
+      - name: Bundle the GeneralUser GS soundfont
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/assets
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
+            -o app/src/main/assets/basic.ksf \
+            https://github.com/ZyrusOfficial/OPENKaraoke/releases/download/catalog/basic.ksf
+          echo "9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe  app/src/main/assets/basic.ksf" \
+            | sha256sum -c -
+          echo "::notice title=soundfont-bundled::assets/basic.ksf $(stat -c%s app/src/main/assets/basic.ksf) bytes, sha256 verified"
+
       - name: Build debug APK
         run: |
           set -o pipefail
@@ -242,6 +257,20 @@ jobs:
             for e in $(unzip -Z1 "$APK" | grep -E '^classes[0-9]*\.dex$'); do
               printf -- '- %s: %s\n' "$e" "$(unzip -p "$APK" "$e" | head -c 8 | tr -c '[:print:]' '.')"
             done
+            echo
+            echo '**bundled soundfont** (first launch must work offline):'
+            if unzip -Z1 "$APK" | grep -qx 'assets/basic.ksf'; then
+              SF_SIZE=$(unzip -l "$APK" | awk '/assets\/basic\.ksf/ {print $1; exit}')
+              if [ "$SF_SIZE" = "32319396" ]; then
+                echo "- assets/basic.ksf: $SF_SIZE bytes ✓ (GeneralUser GS 2.0.3)"
+              else
+                echo "- assets/basic.ksf: $SF_SIZE bytes — expected 32319396 (canonical GeneralUser GS size)"
+                exit 1
+              fi
+            else
+              echo '- **assets/basic.ksf MISSING from the APK** — the bundle step did not run or the asset was stripped'
+              exit 1
+            fi
             echo
             echo '**badging:**'
             "$BT/aapt2" dump badging "$APK" | grep -E "^(package|sdkVersion|targetSdkVersion|application:)" || true
