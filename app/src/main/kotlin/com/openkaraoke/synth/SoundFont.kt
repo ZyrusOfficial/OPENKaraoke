@@ -174,11 +174,6 @@ class SoundFont private constructor(
             return b
         }
 
-        private fun limitTo(b: java.nio.Buffer, end: Int): java.nio.Buffer {
-            b.limit(end)
-            return b
-        }
-
         /**
          * The [pos, pos+len) window of [src] as an independent little-endian
          * buffer (a duplicate is windowed, so [src] itself is untouched).

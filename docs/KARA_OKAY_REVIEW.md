@@ -90,7 +90,7 @@ extractsLyricEvents`, full CI green (run `50034617687`).
 
 | Gate | Result |
 | --- | --- |
-| Unit tests (29 files now) | green — `50037591315` |
+| Unit tests (35 files, 295 tests) | green — `50216086584` |
 | Android Lint (minSdk 28) | 0 errors |
 | APK Android-9 compatibility audit | pass |
 | APK published | `debug-latest` release, `app-debug.apk` |
