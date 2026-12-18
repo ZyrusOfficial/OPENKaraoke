@@ -52,6 +52,12 @@ class EdgeTransport(
     private val control = Channel<ByteArray>(capacity = CAPACITY)
     private val audio = Channel<ByteArray>(capacity = AUDIO_CAPACITY)
 
+    /** Cumulative microphone frames accepted into the audio queue. */
+    val audioSent = java.util.concurrent.atomic.AtomicLong()
+
+    /** Cumulative microphone frames dropped by conflation (the writer was behind). */
+    val audioConflated = java.util.concurrent.atomic.AtomicLong()
+
     @Volatile
     private var closed = false
 
@@ -148,10 +154,17 @@ class EdgeTransport(
     fun sendAudio(frame: ByteArray): Boolean {
         if (closed) return false
         ensureWriter()
-        if (audio.trySend(frame).isSuccess) return true
-        // Conflate: drop the stale frame, keep the fresh one.
+        if (audio.trySend(frame).isSuccess) {
+            audioSent.incrementAndGet()
+            return true
+        }
+        // Conflate: drop the stale frame, keep the fresh one. The drop is the
+        // congestion signal MicLinkController compresses against.
         audio.tryReceive()
-        return audio.trySend(frame).isSuccess
+        audioConflated.incrementAndGet()
+        val queued = audio.trySend(frame).isSuccess
+        if (queued) audioSent.incrementAndGet()
+        return queued
     }
 
     /** Sends a zero-length keep-alive so idle NAT/Wi-Fi does not drop the socket. */

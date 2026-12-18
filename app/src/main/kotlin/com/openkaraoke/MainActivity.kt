@@ -57,7 +57,9 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.openkaraoke.audio.AudioPlaybackService
 import com.openkaraoke.audio.EchoSuppressor
+import com.openkaraoke.audio.MicCodec
 import com.openkaraoke.audio.MicEchoGate
+import com.openkaraoke.audio.MicLinkController
 import com.openkaraoke.audio.MicStreamer
 import com.openkaraoke.catalog.LocalCatalogPlayer
 import com.openkaraoke.catalog.LocalCatalogRanker
@@ -272,6 +274,8 @@ class MainActivity : ComponentActivity() {
     private var micNeedsHeadphones by mutableStateOf(false)
     /** Local leakage suppressor: only transmits frames that rise above the room. */
     private val micSuppressor = EchoSuppressor()
+    /** Adaptive wire coding: PCM16 normally, ADPCM while the link is congested. */
+    private val micLink = MicLinkController()
 
     // Reconnect state (Guest)
     private var isReconnectingGuest by mutableStateOf(false)
@@ -1043,7 +1047,14 @@ class MainActivity : ComponentActivity() {
                     server?.disconnect(previousSocket)
                 }
                 val state = rm.reconnectGuest(clientId, message.guestId, message.guestName)
-                server?.sendToClient(clientId, HostToClient.Joined(message.guestId, state))
+                server?.sendToClient(
+                    clientId,
+                    HostToClient.Joined(
+                        guestId = message.guestId,
+                        roomState = state,
+                        protocolVersion = NetworkProtocol.PROTOCOL_VERSION,
+                    ),
+                )
                 broadcastState(state)
             }
 
@@ -1781,6 +1792,9 @@ class MainActivity : ComponentActivity() {
         when (msg) {
             is HostToClient.Joined -> {
                 guestRoomState = msg.roomState
+                // The host tells us its version here: below v3 it would play
+                // ADPCM frames as raw PCM, so the mic link stays uncompressed.
+                micLink.hostProtocolVersion = msg.protocolVersion
             }
             is HostToClient.RoomStateUpdate -> {
                 guestRoomState = msg.roomState
@@ -2065,7 +2079,12 @@ class MainActivity : ComponentActivity() {
             val frameLevel = MicEchoGate.rms(pcm)
             // Transmit only when the frame is the singer rather than the room.
             if (suppressor.shouldTransmit(frameLevel)) {
-                guestClient?.sendAudio(pcm)
+                // Adaptive compression: the transport's conflation counter says
+                // whether the wire is keeping up; ADPCM costs a quarter of the
+                // bytes and only engages when a v3 host can decode it.
+                val (sent, conflated) = guestClient?.micStats() ?: (0L to 0L)
+                val codec = micLink.chooseCodec(sent, conflated)
+                guestClient?.sendAudio(MicCodec.encode(codec, pcm))
             }
         }
 

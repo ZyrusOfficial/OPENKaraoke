@@ -1,8 +1,11 @@
 package com.openkaraoke.network
 
+import com.openkaraoke.audio.MicCodec
 import com.openkaraoke.model.ClientToHost
 import com.openkaraoke.model.HostToClient
+import com.openkaraoke.model.RoomState
 import kotlinx.serialization.encodeToString
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -125,5 +128,44 @@ class ProtocolCompatibilityTest {
         val pcm = ByteArray(NetworkProtocol.FRAME_BYTES)
         val frame = NetworkProtocol.encodeAudioFrame(pcm)
         assertEquals(4 + NetworkProtocol.FRAME_BYTES, frame.size)
+    }
+
+    @Test
+    fun `joined carries the host version so guests know whether to compress`() {
+        // v3 is the first version whose hosts decode odd-length ADPCM frames.
+        assertEquals(3, NetworkProtocol.PROTOCOL_VERSION)
+
+        val joined = HostToClient.Joined(
+            guestId = "g1",
+            roomState = RoomState(roomId = "R"),
+            protocolVersion = NetworkProtocol.PROTOCOL_VERSION,
+        )
+        val json = NetworkProtocol.json.encodeToString(HostToClient.serializer(), joined)
+        val back = NetworkProtocol.json.decodeFromString(HostToClient.serializer(), json)
+        assertEquals(3, (back as HostToClient.Joined).protocolVersion)
+
+        // A host that predates the field sends no version at all; the default
+        // must land below the compression threshold so the guest stays raw.
+        val oldHostJson = json.replace(Regex(""","protocolVersion":\d+"""), "")
+        val oldHost = NetworkProtocol.json
+            .decodeFromString(HostToClient.serializer(), oldHostJson) as HostToClient.Joined
+        assertEquals(2, oldHost.protocolVersion)
+        assertTrue(
+            oldHost.protocolVersion < MicLinkController.COMPRESSED_MIN_HOST_VERSION,
+        )
+    }
+
+    @Test
+    fun `an odd microphone payload is framed like any other audio frame`() {
+        // Parity is the codec dispatch: the framing must not care.
+        val adpcm = ByteArray(519) { 0x5A }
+        val frame = NetworkProtocol.encodeAudioFrame(adpcm)
+        assertEquals(4 + 519, frame.size)
+        val decoded = java.io.DataInputStream(java.io.ByteArrayInputStream(frame))
+        val packet = NetworkProtocol.readPacket(decoded)
+        assertTrue(packet is NetworkProtocol.IncomingPacket.Audio)
+        val audio = packet as NetworkProtocol.IncomingPacket.Audio
+        assertArrayEquals(adpcm, audio.pcm)
+        assertTrue(MicCodec.isCompressed(audio.pcm))
     }
 }

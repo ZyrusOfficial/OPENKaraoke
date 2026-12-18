@@ -198,6 +198,15 @@ class GuestClient(
     }
 
     /**
+     * Cumulative (frames enqueued, frames conflated away) — the inputs
+     * [com.openkaraoke.audio.MicLinkController] compresses against.
+     */
+    fun micStats(): Pair<Long, Long> {
+        val t = transport ?: return 0L to 0L
+        return t.audioSent.get() to t.audioConflated.get()
+    }
+
+    /**
      * Abandons the room *permanently*: no reconnect, no goodbye message.
      *
      * Different from [disconnect] in one way that matters: a removed guest must not send

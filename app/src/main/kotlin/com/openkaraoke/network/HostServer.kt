@@ -2,6 +2,7 @@ package com.openkaraoke.network
 
 import android.content.Context
 import android.net.wifi.WifiManager
+import com.openkaraoke.audio.MicCodec
 import com.openkaraoke.model.ClientToHost
 import com.openkaraoke.model.HostToClient
 import kotlinx.coroutines.CoroutineScope
@@ -218,7 +219,11 @@ class HostServer(
                     is NetworkProtocol.IncomingPacket.Audio -> {
                         val session = sessions.sessionFor(clientId) ?: continue
                         if (session.sampleRate <= 0) continue
-                        onMicAudio(clientId, packet.pcm, session.sampleRate)
+                        // Parity dispatch: even payload = raw PCM16, odd = ADPCM
+                        // (v3 guests under congestion). A malformed compressed
+                        // frame is dropped, never played as noise.
+                        val pcm = MicCodec.decodeToPcm(packet.pcm) ?: continue
+                        onMicAudio(clientId, pcm, session.sampleRate)
                     }
                     is NetworkProtocol.IncomingPacket.Control -> {
                         val message = runCatching {

@@ -203,7 +203,16 @@ sealed class ClientToHost {
 @Serializable
 sealed class HostToClient {
     @Serializable
-    data class Joined(val guestId: String, val roomState: RoomState) : HostToClient()
+    data class Joined(
+        val guestId: String,
+        val roomState: RoomState,
+        /**
+         * The host's protocol version. Defaults to the pre-v3 value: a host
+         * that never sent this field plays odd-length mic payloads as raw
+         * PCM, so guests must keep the microphone uncompressed for it.
+         */
+        val protocolVersion: Int = 2,
+    ) : HostToClient()
     @Serializable
     data class RoomStateUpdate(val roomState: RoomState) : HostToClient()
     @Serializable
