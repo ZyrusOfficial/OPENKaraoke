@@ -1,6 +1,7 @@
 package com.openkaraoke.network
 
 import com.openkaraoke.audio.MicCodec
+import com.openkaraoke.audio.MicLinkController
 import com.openkaraoke.model.ClientToHost
 import com.openkaraoke.model.HostToClient
 import com.openkaraoke.model.RoomState
