@@ -260,6 +260,10 @@ class SearchRouterTest {
         title = "Song $id",
         channel = "Channel",
         thumbnailUrl = "",
+        // Pinned: Song's default is System.currentTimeMillis(), and a cached song
+        // keeps the millisecond it was created with — comparing it against a fixture
+        // built later in the same test then fails whenever the clock ticks between.
+        addedAt = 0L,
     )
 
     private class MemoryStorage : SearchResultCache.Storage {
