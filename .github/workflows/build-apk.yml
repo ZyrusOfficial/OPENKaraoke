@@ -253,10 +253,26 @@ jobs:
             echo '**signature files in the APK (ground truth for v1):**'
             unzip -Z1 "$APK" | grep -E '^META-INF/[^/]+\.(SF|RSA|DSA|EC)$' || echo '- (none)'
             echo
-            echo '**dex format** (035 = Android 5+; 039+ needs Android 10+):'
+            # Correct mapping (source.android.com dex-format): 037=7.0, 038=8.0,
+            # 039=Android 9 (const-method-handle era, DexFormat.VERSION_FOR_API_28),
+            # 040=Android 10. minSdk 28 therefore EXPECTS dex.039 — an older hint
+            # here claimed 039 needs Android 10, which is wrong and nearly sent a
+            # real install failure down the wrong path. Anything above 039 is the
+            # actual Android 9 breaker.
+            echo '**dex format** (minSdk 28 allows 035/037/038/039 — 039 is Android 9 native; 040+ needs Android 10+):'
+            DEX_BAD=0
             for e in $(unzip -Z1 "$APK" | grep -E '^classes[0-9]*\.dex$'); do
-              printf -- '- %s: %s\n' "$e" "$(unzip -p "$APK" "$e" | head -c 8 | tr -c '[:print:]' '.')"
+              MAGIC=$(unzip -p "$APK" "$e" | head -c 8 | tr -c '[:print:]' '.')
+              printf -- '- %s: %s\n' "$e" "$MAGIC"
+              case "$MAGIC" in
+                dex.035. | dex.037. | dex.038. | dex.039.) ;;
+                *) DEX_BAD=1 ;;
+              esac
             done
+            if [ "$DEX_BAD" -ne 0 ]; then
+              echo '- **UNSUPPORTED DEX VERSION for minSdk 28 — Android 9 (API 28) reads at most dex.039; a newer magic fails every Android 9 install with "Check the APK".**'
+              exit 1
+            fi
             echo
             echo '**bundled soundfont** (first launch must work offline):'
             if unzip -Z1 "$APK" | grep -qx 'assets/basic.ksf'; then
@@ -355,6 +371,7 @@ jobs:
           PACKAGE=$("$BT/aapt2" dump badging "$APK" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
           VERSION=$("$BT/aapt2" dump badging "$APK" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
           SIZE=$(stat -c%s "$APK")
+          SHA=$(sha256sum "$APK" | cut -d' ' -f1)
           {
             echo "Automatically built debug APK from ${GITHUB_SHA}."
             echo ""
@@ -362,7 +379,9 @@ jobs:
             echo "package:    $PACKAGE"
             echo "versionCode: $VERSION"
             echo "bytes:      $SIZE"
+            echo "sha256:     $SHA"
             echo '```'
+            echo "After downloading, the file must be named \`app-debug.apk\` and be exactly ${SIZE} bytes — a shorter file is a truncated download and will fail on the phone with \"Failed to install app. Check the APK.\" (Actions artifacts download as a .zip: extract it first, or use this release file directly.)"
           } > /tmp/release-notes.md
           gh release edit "$TAG" --notes-file /tmp/release-notes.md
           gh release upload "$TAG" "$APK#app-debug.apk" --clobber
