@@ -54,7 +54,12 @@ class HostServer(
     private val onClientMessage: (clientId: String, message: ClientToHost) -> Unit = { _, _ -> },
     private val onMicAudio: (clientId: String, pcm: ByteArray, sampleRate: Int) -> Unit = { _, _, _ -> },
     private val onClientConnected: (clientId: String) -> Unit = {},
-    private val onClientDisconnected: (clientId: String) -> Unit = {},
+    /**
+     * A socket went away. [guestId] is the identity it had bound (null when it never
+     * joined) — passed so the Activity can retire per-guest state such as the YouTube
+     * quota inventory entry without a reverse lookup that the registry no longer has.
+     */
+    private val onClientDisconnected: (clientId: String, guestId: String?) -> Unit = { _, _ -> },
 ) : CoroutineScope {
 
     private var job = SupervisorJob()
@@ -295,16 +300,16 @@ class HostServer(
     fun disconnect(clientId: String) {
         if (masterClientId == clientId) masterClientId = null
         clients.remove(clientId)?.transport?.closeAfterFlush("Removed")
-        sessions.unbind(clientId)
-        onClientDisconnected(clientId)
+        val guestId = sessions.unbind(clientId)
+        onClientDisconnected(clientId, guestId)
     }
 
     /** Called by the transport callback path when a socket dies on its own. */
     private fun onSocketGone(clientId: String) {
         if (clients.remove(clientId) != null) {
             if (masterClientId == clientId) masterClientId = null
-            sessions.unbind(clientId)
-            onClientDisconnected(clientId)
+            val guestId = sessions.unbind(clientId)
+            onClientDisconnected(clientId, guestId)
         }
     }
 

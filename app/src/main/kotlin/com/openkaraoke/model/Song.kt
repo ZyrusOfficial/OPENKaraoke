@@ -161,6 +161,36 @@ sealed class ClientToHost {
     data class SearchSongs(val query: String, val requestId: String, val guestId: String) : ClientToHost()
 
     /**
+     * "Here is my YouTube key capacity — put it in the room's inventory."
+     *
+     * Sent after joining, whenever this phone's key settings change, and after every
+     * search this phone executed for the room. Keys themselves never leave the phone:
+     * the host learns only *how many* keys exist, how many are healthy, and whether
+     * this phone asked to be preferred (the master's "use my own keys" choice).
+     */
+    @Serializable
+    data class QuotaReport(
+        val guestId: String,
+        val name: String,
+        val keyCount: Int,
+        val healthyKeys: Int,
+        /** The master's "use my own keys first" toggle, so the router can honour it. */
+        val preferFirst: Boolean = false,
+    ) : ClientToHost()
+
+    /**
+     * The answer to [HostToClient.ExecuteSearch]: this phone ran the query on its own
+     * keys and the results are coming home. The host relays them to whoever asked and
+     * books the quota against this member's inventory entry.
+     */
+    @Serializable
+    data class SearchExecuteResult(
+        val requestId: String,
+        val songs: List<Song> = emptyList(),
+        val error: String? = null,
+    ) : ClientToHost()
+
+    /**
      * "Remove that guest from the room." Master control only.
      *
      * Targets a *guest id*, not a socket: the master cannot know another phone's socket,
@@ -228,6 +258,29 @@ sealed class HostToClient {
         val searchedByHost: Boolean = true,
         /** How many keys the host rotated through, so the guest UI can say "3 keys". */
         val hostKeyCount: Int = 0,
+        /** Who actually executed the search ("Host", "Alice", "cache") — for the route note. */
+        val searchedBy: String = "",
+    ) : HostToClient()
+
+    /**
+     * "Run this query with *your* keys and send the results back" — the router's
+     * delegation frame. Sent only to a member the inventory says can serve; the
+     * executing phone never sees anyone else's keys, only this query.
+     */
+    @Serializable
+    data class ExecuteSearch(
+        val requestId: String,
+        val query: String,
+    ) : HostToClient()
+
+    /**
+     * The room-wide YouTube quota inventory: every member's capacity snapshot, so any
+     * phone can show "host 82 · Alice 40 · Bob out" and the search bar still offers
+     * YouTube when the host itself has no keys but a member does.
+     */
+    @Serializable
+    data class QuotaInventory(
+        val entries: List<YouTubeQuota> = emptyList(),
     ) : HostToClient()
     @Serializable
     data class Error(val message: String) : HostToClient()
@@ -265,3 +318,22 @@ sealed class HostToClient {
     @Serializable
     data class Removed(val reason: String) : HostToClient()
 }
+
+/**
+ * One phone's YouTube search capacity, as the host sees it.
+ *
+ * The unit is a *search*, not an API unit: one search costs 100 of a key's daily
+ * 10 000, so a key buys 100 searches and [remaining] is how many this member can
+ * still serve today. The host never learns the key itself — only these counts.
+ */
+@Serializable
+data class YouTubeQuota(
+    /** Empty for the host itself; a guest id otherwise. */
+    val guestId: String = "",
+    val name: String = "",
+    val keyCount: Int = 0,
+    /** Searches this member can still make today (capacity minus the host's count). */
+    val remaining: Int = 0,
+    /** False when the member has no keys, is out of quota, or is briefly unreachable. */
+    val available: Boolean = false,
+)

@@ -1,59 +1,38 @@
 package com.openkaraoke.security
 
-import com.openkaraoke.youtube.ApiKeyPool
-
 /**
- * Where a *master* guest's searches run.
+ * Where a *guest's* YouTube search is sent from this phone.
  *
- * The default is **the host**: the master typed the host's PIN to borrow the room, so they
- * borrow the room's YouTube quota too. Their own keys are not spent, and search results are
- * identical to what the TV host sees, which matters when the two phones are on different
- * quotas or different YouTube regions.
+ * The answer is almost always "to the host", because the host now runs a router
+ * ([com.openkaraoke.youtube.SearchRouter]) that owns the room's whole YouTube
+ * budget: it serves from cache when it can, spends the host's keys first, and
+ * delegates to the next member with capacity when the host is out. A guest's own
+ * keys are part of that room inventory (reported with `QuotaReport`), not a
+ * separate route — so there is no longer a "search locally with my keys" branch
+ * that would bypass the shared cache and the shared counters.
  *
- * But that default is wrong for some people, and only the person holding the phone can
- * judge: someone with a spare key and a host who is out of quota would rather spend their
- * own. So this is a per-phone toggle in the master's own settings, and it persists.
+ * The rules, dull and total:
  *
- * The rules are deliberately dull and total, which is why they live here, with a unit test,
- * instead of being an `if` buried in the Activity:
+ *  - a direct YouTube link or bare video id resolves on any phone with no API
+ *    call at all — no round trip, no quota, no cache entry needed;
+ *  - everything else goes to the host router, which decides whose keys spend.
  *
- *  - a guest **without** master control always searches through the host (it is the only
- *    path that works; a guest with no key cannot search at all);
- *  - a master with the toggle off searches through the host;
- *  - a master with the toggle on searches locally **only if they actually have a key** —
- *    otherwise falling back to the host is strictly better than showing "no key set";
- *  - a direct YouTube link never needs either: it resolves locally on any phone.
+ * The master's old "use my own keys" toggle still matters: it is reported to the
+ * host as `preferFirst` and lifts the master's phone to the front of the router's
+ * priority list — ahead of even the host's own keys — while they hold the PIN.
  */
 object MasterSearchPolicy {
 
     enum class Route {
-        /** Ask the host to run the query on the host's keys. */
-        HOST,
-
-        /** Run it on this phone's own key pool. */
+        /** Resolve on this phone — links and ids only, zero quota. */
         LOCAL,
+
+        /** Ask the host's router; it picks the keys (this phone's may be among them). */
+        HOST,
     }
 
-    /**
-     * @param query what the user typed (used only to detect a direct link/id)
-     * @param hasMasterControl true when this phone currently holds the host's PIN grant
-     * @param preferLocal true when the master has switched "use my own keys" on
-     * @param localKeys this phone's own key count
-     */
-    fun route(
-        query: String,
-        hasMasterControl: Boolean,
-        preferLocal: Boolean,
-        localKeys: Int,
-    ): Route {
-        // A pasted link or bare video id is resolved without any API call at all, so it
-        // does not matter which side would have searched — pick LOCAL and skip the round
-        // trip. (YouTubeApi.search short-circuits ids before touching the network.)
-        if (isDirectReference(query)) return Route.LOCAL
-
-        if (!hasMasterControl) return Route.HOST
-        return if (preferLocal && localKeys > 0) Route.LOCAL else Route.HOST
-    }
+    fun route(query: String): Route =
+        if (isDirectReference(query)) Route.LOCAL else Route.HOST
 
     /** True when this is a pasted URL or an 11-character video id rather than words. */
     fun isDirectReference(query: String): Boolean {
@@ -67,18 +46,17 @@ object MasterSearchPolicy {
     }
 
     /**
-     * One line for the guest UI, so the quirk is never invisible.
-     *
-     * A user who wonders why their own quota is untouched deserves an answer on screen,
-     * not a support message.
+     * One line for the guest UI, so the routing is never invisible. The caller
+     * appends the live inventory ("host 82 · Alice 40") when one has arrived.
      */
-    fun describe(route: Route, hasMasterControl: Boolean, hostKeyCount: Int): String =
+    fun describe(route: Route, hasMasterControl: Boolean): String =
         when (route) {
-            Route.LOCAL -> "Searching with this phone's YouTube keys."
-            Route.HOST -> when {
-                !hasMasterControl -> "Searching through the host."
-                hostKeyCount > 1 -> "Searching with the host's keys ($hostKeyCount keys, rotating)."
-                else -> "Searching with the host's key."
-            }
+            Route.LOCAL -> "Resolving the link on this phone."
+            Route.HOST ->
+                if (hasMasterControl) {
+                    "Searching through the room — your keys are preferred while you hold master control."
+                } else {
+                    "Searching through the room's shared YouTube quota."
+                }
         }
 }

@@ -8,45 +8,26 @@ import org.junit.Test
 class MasterSearchPolicyTest {
 
     @Test
-    fun `a plain guest always searches through the host`() {
+    fun `ordinary words always go to the room's router`() {
+        // Whether this phone holds master control or owns keys no longer changes the
+        // route: the host's router decides whose keys spend, and this phone's keys
+        // are part of that inventory (reported with QuotaReport), not a side door.
         assertEquals(
             MasterSearchPolicy.Route.HOST,
-            MasterSearchPolicy.route("bohemian rhapsody", hasMasterControl = false, preferLocal = false, localKeys = 0)
+            MasterSearchPolicy.route("bohemian rhapsody")
         )
-        // Even with their own key: a guest without master control is asking the room to
-        // answer, and the room's answer is the one the TV host will act on.
         assertEquals(
             MasterSearchPolicy.Route.HOST,
-            MasterSearchPolicy.route("bohemian rhapsody", hasMasterControl = false, preferLocal = true, localKeys = 3)
+            MasterSearchPolicy.route("adele hello")
+        )
+        assertEquals(
+            MasterSearchPolicy.Route.HOST,
+            MasterSearchPolicy.route("  take on me  ")
         )
     }
 
     @Test
-    fun `a master borrows the host's keys by default`() {
-        assertEquals(
-            MasterSearchPolicy.Route.HOST,
-            MasterSearchPolicy.route("adele hello", hasMasterControl = true, preferLocal = false, localKeys = 3)
-        )
-    }
-
-    @Test
-    fun `a master who opted in spends their own keys`() {
-        assertEquals(
-            MasterSearchPolicy.Route.LOCAL,
-            MasterSearchPolicy.route("adele hello", hasMasterControl = true, preferLocal = true, localKeys = 1)
-        )
-    }
-
-    @Test
-    fun `opting in without a key falls back to the host rather than failing`() {
-        assertEquals(
-            MasterSearchPolicy.Route.HOST,
-            MasterSearchPolicy.route("adele hello", hasMasterControl = true, preferLocal = true, localKeys = 0)
-        )
-    }
-
-    @Test
-    fun `a pasted link never needs a key on either side`() {
+    fun `a pasted link never needs a key or a round trip`() {
         listOf(
             "https://youtu.be/dQw4w9WgXcQ",
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
@@ -55,7 +36,7 @@ class MasterSearchPolicyTest {
             assertEquals(
                 "should resolve locally: $query",
                 MasterSearchPolicy.Route.LOCAL,
-                MasterSearchPolicy.route(query, hasMasterControl = false, preferLocal = false, localKeys = 0)
+                MasterSearchPolicy.route(query)
             )
         }
     }
@@ -72,23 +53,18 @@ class MasterSearchPolicyTest {
     }
 
     @Test
-    fun `the note tells the truth about where the search ran`() {
+    fun `the note tells the truth about where the search runs`() {
         assertTrue(
-            MasterSearchPolicy.describe(MasterSearchPolicy.Route.LOCAL, hasMasterControl = true, hostKeyCount = 3)
+            MasterSearchPolicy.describe(MasterSearchPolicy.Route.LOCAL, hasMasterControl = true)
                 .contains("this phone")
         )
         assertTrue(
-            MasterSearchPolicy.describe(MasterSearchPolicy.Route.HOST, hasMasterControl = true, hostKeyCount = 3)
-                .contains("3 keys")
+            MasterSearchPolicy.describe(MasterSearchPolicy.Route.HOST, hasMasterControl = true)
+                .contains("your keys are preferred")
         )
         assertTrue(
-            MasterSearchPolicy.describe(MasterSearchPolicy.Route.HOST, hasMasterControl = true, hostKeyCount = 1)
-                .contains("the host's key")
-        )
-        assertTrue(
-            MasterSearchPolicy.describe(MasterSearchPolicy.Route.HOST, hasMasterControl = false, hostKeyCount = 0)
-                .contains("host")
+            MasterSearchPolicy.describe(MasterSearchPolicy.Route.HOST, hasMasterControl = false)
+                .contains("shared YouTube quota")
         )
     }
-
 }

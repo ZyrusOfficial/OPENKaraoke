@@ -137,6 +137,12 @@ fun GuestPhoneScreen(
     /** Master preference: spend this phone's own keys instead of the host's. */
     masterUsesOwnKeys: Boolean = false,
     onToggleMasterUsesOwnKeys: (Boolean) -> Unit = {},
+    /**
+     * True when any phone in the room (host included) can still run a YouTube
+     * search — from the room's shared quota inventory. Keeps the YouTube section
+     * offered even when the host itself has no keys.
+     */
+    youtubeQuotaAvailable: Boolean = false,
     /** Master-only: remove a guest from the room. */
     onKickGuest: (guestId: String, name: String) -> Unit = { _, _ -> },
     /** Post a one-liner to the TV stage (shown ~8 seconds, then cleared). */
@@ -228,7 +234,8 @@ fun GuestPhoneScreen(
                             // A master borrows the host's keys, so *the host's* key state
                             // is what matters; a guest with no master control and no key
                             // can still paste a link.
-                            hasYouTubeApiKey = roomState.hasYouTubeApiKey || masterUsesOwnKeys,
+                            hasYouTubeApiKey = roomState.hasYouTubeApiKey ||
+                                masterUsesOwnKeys || youtubeQuotaAvailable,
                             onSearch = onSearchSongs,
                             onAddSong = onAddSong,
                             helperNote = searchRouteNote,

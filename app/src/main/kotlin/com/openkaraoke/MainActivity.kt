@@ -93,7 +93,12 @@ import com.openkaraoke.ui.lobby.LobbyScreen
 import com.openkaraoke.ui.theme.OpenKaraokeTheme
 import com.openkaraoke.ui.tv.LocalStageScreen
 import com.openkaraoke.ui.tv.TvScreen
+import com.openkaraoke.youtube.ApiKeyPool
+import com.openkaraoke.youtube.QuotaInventory
+import com.openkaraoke.youtube.SearchRouter
 import com.openkaraoke.youtube.YouTubeApi
+import com.openkaraoke.model.YouTubeQuota
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -261,6 +266,22 @@ class MainActivity : ComponentActivity() {
      */
     private val searchLastAtMs = ConcurrentHashMap<String, Long>()
 
+    /** Host-side YouTube quota bookkeeping; also the source of the guest-facing snapshot. */
+    private val youtubeInventory = QuotaInventory()
+
+    /**
+     * The room's quota inventory as this phone sees it — broadcast by the host,
+     * refreshed locally while hosting. Drives YouTube availability in the search UI
+     * and the live capacity line under the search bar.
+     */
+    private var youtubeQuota by mutableStateOf<List<YouTubeQuota>>(emptyList())
+
+    /** Routed searches awaiting a member's `SearchExecuteResult`, keyed by requestId. */
+    private val pendingSearchExec = ConcurrentHashMap<String, CompletableDeferred<List<Song>>>()
+
+    /** The policy's route note before the live inventory line is appended. */
+    private var routeNoteBase by mutableStateOf("")
+
     /** Pending delayed clear of the current stage message (one at a time). */
     private var stageMessageClearJob: Job? = null
 
@@ -352,6 +373,7 @@ class MainActivity : ComponentActivity() {
                 val hostConsole: @Composable () -> Unit = {
                     HostPhoneScreen(
                         roomState = hostRoomState,
+                        youtubeQuotaAvailable = youtubeQuota.any { it.available },
                         hasExternalTv = hasExternalTv,
                         tvOutputModeLabel = when {
                             hasExternalTv && !forceMirroredStage ->
@@ -689,6 +711,7 @@ class MainActivity : ComponentActivity() {
                             onSaveApiKeys = { keys ->
                                 AppContainer.saveApiKeys(this, keys)
                                 savedApiKeys = AppContainer.getSavedApiKeys(this)
+                                notifyKeysChanged()
                             },
                             onStartHost = { name ->
                                 AppContainer.saveGuestName(this, name)
@@ -763,6 +786,7 @@ class MainActivity : ComponentActivity() {
                             roomState = guestRoomState,
                             guestName = guestName,
                             guestId = guestId,
+                            youtubeQuotaAvailable = youtubeQuota.any { it.available },
                             hostAddress = connectedHostDisplay,
                             searchQuery = searchQuery,
                             onSearchQueryChange = { searchQuery = it },
@@ -869,13 +893,19 @@ class MainActivity : ComponentActivity() {
                 AppContainer.getAudioPlayer(applicationContext).offerGuestFrame(pcm, sampleRate)
             },
             onClientConnected = { _ -> },
-            onClientDisconnected = { clientId ->
+            onClientDisconnected = { clientId, goneGuestId ->
                 // A dropped socket takes its permissions with it: a guest who walks out of
                 // range must type the PIN again before touching the room.
                 pinStore.forgetClient(clientId)
                 // Its search rate-limit slot goes with it: a fresh connection from the
                 // same phone is a new client and should not inherit an old cooldown.
                 searchLastAtMs.remove(clientId)
+                // ...and so does its YouTube capacity: the router must never delegate
+                // a search to a phone that is no longer in the room.
+                if (goneGuestId != null) {
+                    youtubeInventory.remove(goneGuestId)
+                    broadcastQuotaInventory()
+                }
                 val lostMaster = masterControl.current()?.clientId == clientId
                 if (lostMaster) {
                     masterControl.onClientGone(clientId)
@@ -1273,38 +1303,65 @@ class MainActivity : ComponentActivity() {
                             .awaitIndex()?.search(query, LocalCatalogRanker.DEFAULT_LIMIT)
                             ?: emptyList()
                     }.getOrDefault(emptyList())
-                    val result = runCatching {
-                        AppContainer.getYouTubeApi(applicationContext)
-                            .search(query)
-                            .map { it.toSong() }
+                    // The router answers the YouTube half: cache, this phone's keys,
+                    // then delegation to the next member with capacity.
+                    val outcome = withContext(Dispatchers.IO) {
+                        searchRouter.search(query, server?.masterClientId)
                     }
-                    val api = AppContainer.getYouTubeApi(applicationContext)
-                    result.fold(
-                        onSuccess = { songs ->
-                            server?.sendToClient(
-                                clientId,
-                                HostToClient.SearchResults(
-                                    requestId = message.requestId,
-                                    songs = localSongs + songs,
-                                    searchedByHost = true,
-                                    hostKeyCount = api.keyCount()
-                                )
+                    broadcastQuotaInventory()
+                    val keyCount = hostPoolKeyCount()
+                    when (val result = outcome) {
+                        is SearchRouter.Outcome.Served -> server?.sendToClient(
+                            clientId,
+                            HostToClient.SearchResults(
+                                requestId = message.requestId,
+                                songs = localSongs + result.songs,
+                                searchedByHost = result.searchedByHost,
+                                hostKeyCount = keyCount,
+                                searchedBy = result.searchedBy
                             )
-                        },
-                        onFailure = { err ->
-                            server?.sendToClient(
-                                clientId,
-                                HostToClient.SearchResults(
-                                    requestId = message.requestId,
-                                    songs = localSongs,
-                                    error = err.message ?: "Search failed",
-                                    searchedByHost = true,
-                                    hostKeyCount = api.keyCount()
-                                )
+                        )
+                        is SearchRouter.Outcome.Exhausted -> server?.sendToClient(
+                            clientId,
+                            HostToClient.SearchResults(
+                                requestId = message.requestId,
+                                songs = localSongs,
+                                error = result.error,
+                                searchedByHost = true,
+                                hostKeyCount = keyCount
                             )
-                        }
-                    )
+                        )
+                    }
                 }
+
+                return
+            }
+
+            is ClientToHost.QuotaReport -> {
+                val sid = server?.sessions?.guestIdFor(clientId) ?: return
+                youtubeInventory.report(
+                    guestId = sid,
+                    name = message.name.ifBlank {
+                        server?.sessions?.sessionFor(clientId)?.guestName ?: "Guest"
+                    },
+                    keyCount = message.keyCount,
+                    healthyKeys = message.healthyKeys,
+                    preferFirst = message.preferFirst
+                )
+                broadcastQuotaInventory()
+                return
+            }
+
+            is ClientToHost.SearchExecuteResult -> {
+                // A delegated search came home: hand it to the router's awaiting call.
+                val pending = pendingSearchExec[message.requestId] ?: return
+                val err = message.error
+                if (err != null) {
+                    pending.completeExceptionally(RuntimeException(err))
+                } else {
+                    pending.complete(message.songs)
+                }
+                return
             }
         }
     }
@@ -1622,6 +1679,113 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * The room's YouTube search router: cache first, then the host's keys, then the
+     * next member with capacity. Both the host's own search bar and every guest's
+     * `SearchSongs` end here, so one query is ever answered by at most one API call.
+     */
+    private val searchRouter by lazy {
+        SearchRouter(
+            cache = AppContainer.getSearchCache(applicationContext),
+            inventory = youtubeInventory,
+            hostKeyCount = { hostPoolKeyCount() },
+            hostHealthyKeys = { hostPoolHealthyKeys() },
+            executeLocal = { query ->
+                AppContainer.getYouTubeApi(applicationContext).search(query).map { it.toSong() }
+            },
+            executeRemote = ::dispatchRemoteSearch,
+        )
+    }
+
+    private fun hostPoolKeyCount(): Int =
+        AppContainer.getYouTubeApi(applicationContext).keyCount()
+
+    private fun hostPoolHealthyKeys(): Int =
+        AppContainer.getYouTubeApi(applicationContext)
+            .keyStatuses().count { it.state == ApiKeyPool.State.HEALTHY }
+
+    /**
+     * Delegates a query to a member's phone: sends `ExecuteSearch` and suspends until
+     * that phone answers with `SearchExecuteResult`. The router bounds the wait — a
+     * dozing phone times out and the router moves to the next candidate.
+     */
+    private suspend fun dispatchRemoteSearch(guestId: String, query: String): List<Song> {
+        val target = hostServer?.sessions?.clientIdForGuest(guestId)
+            ?: error("That phone left the room.")
+        val requestId = UUID.randomUUID().toString()
+        val pending = CompletableDeferred<List<Song>>()
+        pendingSearchExec[requestId] = pending
+        try {
+            val sent = hostServer?.sendToClient(
+                target,
+                HostToClient.ExecuteSearch(requestId, query)
+            ) == true
+            if (!sent) error("That phone is unreachable.")
+            return pending.await()
+        } finally {
+            pendingSearchExec.remove(requestId)
+        }
+    }
+
+    /** Publishes the current inventory to every phone (and to this phone's own UI). */
+    private fun broadcastQuotaInventory() {
+        youtubeInventory.tick()
+        val entries = youtubeInventory.snapshot()
+        youtubeQuota = entries
+        hostServer?.broadcast(HostToClient.QuotaInventory(entries))
+    }
+
+    /** The live capacity line: "Host: 82 left · Alice: 40 left · Bob: no keys". */
+    private fun inventoryNote(): String {
+        if (youtubeQuota.isEmpty()) return ""
+        return youtubeQuota.joinToString(" · ", prefix = "\n") { q ->
+            val label = q.name.ifBlank { if (q.guestId.isEmpty()) "Host" else "Guest" }
+            when {
+                q.keyCount == 0 -> "$label: no keys"
+                !q.available -> "$label: out"
+                else -> "$label: ${q.remaining} left"
+            }
+        }
+    }
+
+    private fun refreshSearchNote() {
+        searchRouteNote = routeNoteBase + inventoryNote()
+    }
+
+    /** Human line for who answered: the cache, this room's host, or a member's keys. */
+    private fun searchedViaNote(searchedBy: String): String = when {
+        searchedBy.isBlank() ->
+            MasterSearchPolicy.describe(MasterSearchPolicy.Route.HOST, hasMasterControl)
+        searchedBy == "cache" -> "From the room's search cache — no quota spent."
+        searchedBy == "Host" -> "With the host's keys."
+        else -> "With $searchedBy's keys."
+    }
+
+    /** Called after the key list changes so the room's inventory stays truthful. */
+    private fun notifyKeysChanged() {
+        if (hostServer != null) {
+            youtubeInventory.refreshHost(hostPoolKeyCount(), hostPoolHealthyKeys())
+            broadcastQuotaInventory()
+        } else if (guestClient != null) {
+            sendQuotaReport()
+        }
+    }
+
+    /** Tells the host this phone's capacity (join, key change, after executing a search). */
+    private fun sendQuotaReport() {
+        val client = guestClient ?: return
+        val api = AppContainer.getYouTubeApi(applicationContext)
+        client.send(
+            ClientToHost.QuotaReport(
+                guestId = guestId,
+                name = guestName.ifBlank { "Guest" },
+                keyCount = api.keyCount(),
+                healthyKeys = api.keyStatuses().count { it.state == ApiKeyPool.State.HEALTHY },
+                preferFirst = masterUsesOwnKeys,
+            )
+        )
+    }
+
     private fun performHostSearch(query: String) {
         if (query.isBlank()) return
         isSearching = true
@@ -1641,9 +1805,11 @@ class MainActivity : ComponentActivity() {
                         ?: emptyList()
                 }.getOrDefault(emptyList())
             }
+            // The router owns the YouTube half: cache, then this phone's keys, then
+            // the next member with capacity — never a bare local API call.
             val ytDef = async {
-                runCatching {
-                    AppContainer.getYouTubeApi(applicationContext).search(query).map { it.toSong() }
+                withContext(Dispatchers.IO) {
+                    searchRouter.search(query, hostServer?.masterClientId)
                 }
             }
             val local = localDef.await()
@@ -1651,13 +1817,18 @@ class MainActivity : ComponentActivity() {
             withContext(Dispatchers.Main) {
                 if (seq != hostSearchSeq) return@withContext
                 isSearching = false
-                yt.fold(
-                    onSuccess = { searchResults = local + it },
-                    onFailure = {
-                        searchResults = local
-                        searchError = it.message ?: "Search failed"
+                broadcastQuotaInventory()
+                when (val outcome = yt) {
+                    is SearchRouter.Outcome.Served -> {
+                        searchResults = local + outcome.songs
+                        routeNoteBase = searchedViaNote(outcome.searchedBy)
+                        refreshSearchNote()
                     }
-                )
+                    is SearchRouter.Outcome.Exhausted -> {
+                        searchResults = local
+                        searchError = outcome.error
+                    }
+                }
             }
         }
     }
@@ -1795,6 +1966,8 @@ class MainActivity : ComponentActivity() {
                 // The host tells us its version here: below v3 it would play
                 // ADPCM frames as raw PCM, so the mic link stays uncompressed.
                 micLink.hostProtocolVersion = msg.protocolVersion
+                // Offer this phone's key capacity to the room's inventory right away.
+                sendQuotaReport()
             }
             is HostToClient.RoomStateUpdate -> {
                 guestRoomState = msg.roomState
@@ -1805,16 +1978,42 @@ class MainActivity : ComponentActivity() {
                     searchResults = msg.songs
                     searchError = msg.error
                     if (msg.hostKeyCount > 0) hostKeyCount = msg.hostKeyCount
-                    // The note always follows the route the answer actually came
-                    // from — a local search that fell back to the host must not
-                    // keep claiming "this phone's keys", and the key count in the
-                    // note is only known once the response arrives.
-                    if (msg.searchedByHost) {
-                        searchRouteNote = MasterSearchPolicy.describe(
-                            MasterSearchPolicy.Route.HOST, hasMasterControl, msg.hostKeyCount
-                        )
-                    }
+                    // The note follows the answer: which door it came through (cache,
+                    // the host, or another member's keys) plus the live inventory.
+                    routeNoteBase = searchedViaNote(msg.searchedBy)
+                    refreshSearchNote()
                 }
+            }
+            is HostToClient.ExecuteSearch -> {
+                // The router picked this phone: run the query on our own keys and
+                // send the answer home. The report that follows keeps the room's
+                // inventory truthful about whatever we just spent.
+                val query = msg.query.take(200)
+                lifecycleScope.launch {
+                    val result = runCatching {
+                        AppContainer.getYouTubeApi(applicationContext)
+                            .search(query).map { it.toSong() }
+                    }
+                    sendQuotaReport()
+                    guestClient?.send(
+                        result.fold(
+                            onSuccess = { songs ->
+                                ClientToHost.SearchExecuteResult(msg.requestId, songs, null)
+                            },
+                            onFailure = { err ->
+                                ClientToHost.SearchExecuteResult(
+                                    msg.requestId,
+                                    emptyList(),
+                                    err.message ?: "Search failed"
+                                )
+                            }
+                        )
+                    )
+                }
+            }
+            is HostToClient.QuotaInventory -> {
+                youtubeQuota = message.entries
+                refreshSearchNote()
             }
             is HostToClient.Error -> {
                 // Transport/permission denials belong on the Room banner, not
@@ -1994,16 +2193,14 @@ class MainActivity : ComponentActivity() {
         val reqId = UUID.randomUUID().toString()
         activeSearchRequestId = reqId
 
-        val localApi = AppContainer.getYouTubeApi(applicationContext)
-        val route = MasterSearchPolicy.route(
-            query = query,
-            hasMasterControl = hasMasterControl,
-            preferLocal = masterUsesOwnKeys,
-            localKeys = localApi.keyCount()
-        )
-        searchRouteNote = MasterSearchPolicy.describe(route, hasMasterControl, hostKeyCount)
+        val route = MasterSearchPolicy.route(query)
+        routeNoteBase = MasterSearchPolicy.describe(route, hasMasterControl)
+        refreshSearchNote()
 
         if (route == MasterSearchPolicy.Route.LOCAL) {
+            // A pasted link or bare id: resolves on this phone with no API call and
+            // no keys — never routed, never cached, never counted against anyone.
+            val localApi = AppContainer.getYouTubeApi(applicationContext)
             lifecycleScope.launch {
                 val res = runCatching { localApi.search(query).map { it.toSong() } }
                 withContext(Dispatchers.Main) {
@@ -2012,15 +2209,7 @@ class MainActivity : ComponentActivity() {
                     isSearching = false
                     res.fold(
                         onSuccess = { searchResults = it },
-                        onFailure = {
-                            // A local search that fails because every local key is out of
-                            // quota should still reach the room's keys before giving up.
-                            if (localApi.keyCount() > 0 && hasMasterControl) {
-                                hostSearch(query)
-                            } else {
-                                searchError = it.message ?: "Search failed"
-                            }
-                        }
+                        onFailure = { searchError = it.message ?: "Search failed" }
                     )
                 }
             }
@@ -2030,15 +2219,16 @@ class MainActivity : ComponentActivity() {
         hostSearch(query)
     }
 
-    /** Asks the host to run the query on the host's keys. */
+    /**
+     * Asks the host's router to answer. The router spends the host's keys first and
+     * falls through to the next member with capacity — this phone's own keys are part
+     * of that inventory via [sendQuotaReport], not a separate path.
+     */
     private fun hostSearch(query: String) {
         val reqId = UUID.randomUUID().toString()
         activeSearchRequestId = reqId
-        // The note follows the route actually taken: a LOCAL search that fell back to
-        // the host must stop claiming "this phone's keys" the moment the wire is used.
-        searchRouteNote = MasterSearchPolicy.describe(
-            MasterSearchPolicy.Route.HOST, hasMasterControl, hostKeyCount
-        )
+        routeNoteBase = MasterSearchPolicy.describe(MasterSearchPolicy.Route.HOST, hasMasterControl)
+        refreshSearchNote()
         guestClient?.send(ClientToHost.SearchSongs(query, reqId, guestId))
     }
 

@@ -86,6 +86,12 @@ import kotlin.math.roundToInt
 @Composable
 fun HostPhoneScreen(
     roomState: RoomState = RoomState(roomId = "DEMO"),
+    /**
+     * True when any phone in the room can still run a YouTube search — the room's
+     * shared quota inventory, not just this phone's keys. A keyless host with a
+     * keyed member must still see the YouTube section.
+     */
+    youtubeQuotaAvailable: Boolean = false,
     hasExternalTv: Boolean = false,
     tvOutputModeLabel: String = "",
     forceMirroredStage: Boolean = false,
@@ -345,7 +351,7 @@ fun HostPhoneScreen(
                         results = searchResults,
                         isSearching = isSearching,
                         errorMessage = searchError,
-                        hasYouTubeApiKey = roomState.hasYouTubeApiKey,
+                        hasYouTubeApiKey = roomState.hasYouTubeApiKey || youtubeQuotaAvailable,
                         onSearch = onSearchSongs,
                         onAddSong = onAddSong,
                         queueCount = queueCount

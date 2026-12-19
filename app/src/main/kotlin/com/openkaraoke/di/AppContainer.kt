@@ -7,7 +7,10 @@ import com.openkaraoke.catalog.CatalogRepository
 import com.openkaraoke.catalog.LocalCatalogPlayer
 import com.openkaraoke.room.RoomManager
 import com.openkaraoke.youtube.ApiKeyPool
+import com.openkaraoke.youtube.FileStorage
+import com.openkaraoke.youtube.SearchResultCache
 import com.openkaraoke.youtube.YouTubeApi
+import java.io.File
 
 /**
  * Simple dependency container using applicationContext to avoid Activity leaks.
@@ -26,6 +29,7 @@ object AppContainer {
     private var micStreamer: MicStreamer? = null
     private var audioPlayer: AudioPlayer? = null
     private var youTubeApi: YouTubeApi? = null
+    private var searchCache: SearchResultCache? = null
     private var roomManager: RoomManager? = null
     private var catalogRepository: CatalogRepository? = null
     private var localCatalogPlayer: LocalCatalogPlayer? = null
@@ -41,6 +45,17 @@ object AppContainer {
         // session keeps working without the user re-entering it.
         val pool = ApiKeyPool(getSavedApiKeys(context))
         return YouTubeApi(pool).also { youTubeApi = it }
+    }
+
+    /**
+     * The host's persistent YouTube search cache — one file per query under
+     * `cacheDir/yt_search`, so the room's repeated queries survive an app restart
+     * and no duplicate search ever spends quota twice.
+     */
+    fun getSearchCache(context: Context): SearchResultCache {
+        searchCache?.let { return it }
+        val dir = File(context.applicationContext.cacheDir, "yt_search")
+        return SearchResultCache(FileStorage(dir)).also { searchCache = it }
     }
 
     /**
