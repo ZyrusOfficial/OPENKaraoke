@@ -922,29 +922,33 @@ class MainActivity : ComponentActivity() {
         hostServer = server
         server.start()
 
-        // The bind may have walked past 8080 if something else held it. Everything that
-        // shows or advertises an address must use the port that actually listens.
         boundHostPort = server.boundPort
+        showHostControlsSheet = false
+        // Clear stale playback errors first, *then* surface a bind failure. The order
+        // matters: it used to be reversed, so "Could not open the room" was wiped the
+        // instant it was set — and a dead room was still announced, putting a room in
+        // every guest's Nearby list that nothing was listening on.
+        videoError = null
         if (server.lastBindError != null) {
             videoError = "Could not open the room: ${server.lastBindError}"
+        } else {
+            // The bind may have walked past 8080 if something else held it. Everything
+            // that shows or advertises an address must use the port that actually listens.
+            roomManager.updateHostInfo(
+                hostIp = ip,
+                hostPort = boundHostPort,
+                hasYouTubeApiKey = AppContainer.getYouTubeApi(this).hasKey(),
+                roomToken = roomToken
+            )
+            discovery.startAnnouncing(
+                roomId = roomManager.state.value.roomId,
+                hostName = roomManager.state.value.hostName,
+                port = boundHostPort,
+                tokenFingerprint = roomTokenFingerprint(),
+                localIp = ip,
+                context = this
+            )
         }
-        roomManager.updateHostInfo(
-            hostIp = ip,
-            hostPort = boundHostPort,
-            hasYouTubeApiKey = AppContainer.getYouTubeApi(this).hasKey(),
-            roomToken = roomToken
-        )
-        discovery.startAnnouncing(
-            roomId = roomManager.state.value.roomId,
-            hostName = roomManager.state.value.hostName,
-            port = boundHostPort,
-            tokenFingerprint = roomTokenFingerprint(),
-            localIp = ip,
-            context = this
-        )
-
-        showHostControlsSheet = false
-        videoError = null
         fallbackSwapped = false
         consecutiveFailures = 0
         autoAdvancePaused = false
@@ -1936,13 +1940,19 @@ class MainActivity : ComponentActivity() {
                     if (appMode == AppMode.GUEST) {
                         appMode = AppMode.LOBBY
                         connectionError = reason ?: "Disconnected from host"
+                        // The OS's own reason decides the verdict: refused means the
+                        // host answered and nothing is listening; timeout means the
+                        // packets never arrived (AP isolation). Blaming the router
+                        // for a refused connect sends the user to the wrong place.
                         linkProblem = LinkDiagnostics.afterFailure(
-                            LinkDiagnostics.compare(hostIp, localIpAddress)
+                            LinkDiagnostics.compare(hostIp, localIpAddress),
+                            reason
                         )
                     } else if (!reason.isNullOrBlank()) {
                         connectionError = reason
                         linkProblem = LinkDiagnostics.afterFailure(
-                            LinkDiagnostics.compare(hostIp, localIpAddress)
+                            LinkDiagnostics.compare(hostIp, localIpAddress),
+                            reason
                         )
                     }
                 }

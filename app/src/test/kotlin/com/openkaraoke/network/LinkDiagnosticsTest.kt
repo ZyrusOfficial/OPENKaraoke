@@ -68,6 +68,36 @@ class LinkDiagnosticsTest {
     }
 
     @Test
+    fun `a refused connection blames the host, not the router`() {
+        val fine = LinkDiagnostics.compare("192.168.1.50", "192.168.1.20")
+        val refused = "failed to connect to /192.168.1.50 (port 8080) after 0 ms: " +
+            "ECONNREFUSED (Connection refused)"
+        val after = LinkDiagnostics.afterFailure(fine, refused)
+        assertEquals(Severity.PROBLEM, after.severity)
+        assertTrue(after.headline.contains("listening"))
+        assertFalse(after.advice.contains("isolation", ignoreCase = true))
+        assertTrue(after.advice.contains("host", ignoreCase = true))
+    }
+
+    @Test
+    fun `a timeout keeps the isolation verdict`() {
+        val fine = LinkDiagnostics.compare("192.168.1.50", "192.168.1.20")
+        val timedOut = "failed to connect to /192.168.1.50 (port 8080) after 5000 ms: " +
+            "ETIMEDOUT (Connection timed out)"
+        val after = LinkDiagnostics.afterFailure(fine, timedOut)
+        assertEquals(Severity.PROBLEM, after.severity)
+        assertTrue(after.headline.contains("Reached the network but not the host"))
+        assertTrue(after.advice.contains("isolation", ignoreCase = true))
+    }
+
+    @Test
+    fun `a real network problem survives the os detail`() {
+        val mismatch = LinkDiagnostics.compare("10.0.0.5", "192.168.1.20")
+        val refused = "ECONNREFUSED (Connection refused)"
+        assertEquals(mismatch.headline, LinkDiagnostics.afterFailure(mismatch, refused).headline)
+    }
+
+    @Test
     fun `ipv4 validation`() {
         assertTrue(LinkDiagnostics.isIpv4("192.168.1.1"))
         assertTrue(LinkDiagnostics.isIpv4("0.0.0.0"))

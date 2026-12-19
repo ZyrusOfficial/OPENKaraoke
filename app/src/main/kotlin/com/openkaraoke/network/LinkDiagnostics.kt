@@ -79,11 +79,26 @@ object LinkDiagnostics {
     }
 
     /**
-     * Interpreted for a connection *failure*: the comparison was fine, so the likely
-     * causes are isolation, a stale address, or a room that closed.
+     * Interpreted for a connection *failure*: the comparison was fine, so the two
+     * remaining causes look identical on screen — and are not.
+     *
+     * [osError] is the operating system's own message from the failed connect, and it
+     * is what separates them:
+     *
+     *  * **refused / reset** — the packets *arrived*: the host phone answered and
+     *    nothing is listening on that port (room closed, host app not hosting, a
+     *    stale beacon). The network is fine; the host side is not.
+     *  * **timed out (or unknown)** — the packets never arrived: same subnet, beacon
+     *    heard, unicast dropped — the signature of AP/client isolation on the router.
      */
-    fun afterFailure(comparison: Verdict): Verdict = when (comparison.severity) {
-        Severity.PROBLEM -> comparison
+    fun afterFailure(comparison: Verdict, osError: String? = null): Verdict = when {
+        comparison.severity == Severity.PROBLEM -> comparison
+        hostWasReachable(osError) -> Verdict(
+            Severity.PROBLEM,
+            "The host phone answered, but no room is listening on that port.",
+            "So the network is fine — the problem is on the host side. Open the room again " +
+                "on the host phone (keep the app on its stage screen), then join once more."
+        )
         else -> Verdict(
             Severity.PROBLEM,
             "Reached the network but not the host.",
@@ -91,6 +106,16 @@ object LinkDiagnostics {
                 "probably blocking phone-to-phone traffic (\"AP isolation\" / \"client isolation\") — " +
                 "turn that off, or have the host create a hotspot and join that instead."
         )
+    }
+
+    /**
+     * True when the OS says the packets arrived but were turned away — a refused or
+     * reset connect proves the host was dialled and reachable, which a timeout never
+     * proves.
+     */
+    private fun hostWasReachable(osError: String?): Boolean {
+        val error = osError?.lowercase() ?: return false
+        return "refused" in error || "reset" in error
     }
 
     /** True when [address] is a dotted-quad IPv4 literal. */

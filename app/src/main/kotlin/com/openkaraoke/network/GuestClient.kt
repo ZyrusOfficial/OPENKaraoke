@@ -2,6 +2,7 @@ package com.openkaraoke.network
 
 import com.openkaraoke.model.ClientToHost
 import com.openkaraoke.model.HostToClient
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,6 +40,11 @@ class GuestClient(
     private val onDisconnected: (String?) -> Unit = {},
     /** Progress of automatic reconnection, 1-based. Null means "no retry running". */
     private val onReconnecting: (attempt: Int) -> Unit = {},
+    /**
+     * Where callbacks run. Production keeps the default main-thread dispatcher;
+     * tests inject an inline one because a plain JVM test has no Android main looper.
+     */
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
 ) : CoroutineScope {
 
     private var job = SupervisorJob()
@@ -76,22 +82,34 @@ class GuestClient(
 
     private suspend fun connectLoop() {
         var attempt = 0
+        var everConnected = false
         while (isActive && shouldReconnect) {
             val reason = tryConnect()
             if (reason == null) {
+                everConnected = true
                 attempt = 0
                 readLoop()
             }
             if (!shouldReconnect || !isActive) break
             attempt++
-            if (attempt > MAX_RECONNECT_ATTEMPTS) {
-                withContext(Dispatchers.Main) {
+            // A join that never connected is not a dropped connection. Three quick
+            // tries — ~16 s worst case with the 5 s connect timeout, under a second
+            // when the host refuses — then report the OS's own reason, instead of
+            // marching through the full reconnection ladder (~2 minutes of backoff)
+            // before the lobby can say anything at all. Once a session has existed,
+            // the ladder is exactly what a walked-out-of-range guest needs.
+            val maxAttempts = if (everConnected) MAX_RECONNECT_ATTEMPTS else MAX_INITIAL_ATTEMPTS
+            if (attempt > maxAttempts) {
+                withContext(mainDispatcher) {
                     onDisconnected(reason ?: "Lost the host and could not reconnect")
                 }
                 break
             }
             val waitMs = reconnectPolicy.delayMs(attempt)
-            withContext(Dispatchers.Main) { onReconnecting(attempt) }
+            // "Reconnecting…" only means something to a session that had one.
+            if (everConnected) {
+                withContext(mainDispatcher) { onReconnecting(attempt) }
+            }
             kotlinx.coroutines.delay(waitMs)
         }
     }
@@ -124,7 +142,7 @@ class GuestClient(
                 )
             )
             startPinging()
-            withContext(Dispatchers.Main) { onConnected() }
+            withContext(mainDispatcher) { onConnected() }
             null
         } catch (e: IOException) {
             isConnected = false
@@ -151,7 +169,7 @@ class GuestClient(
                             if (rtt in 0..60_000) lastRttMs = rtt
                             continue
                         }
-                        withContext(Dispatchers.Main) { onServerMessage(message) }
+                        withContext(mainDispatcher) { onServerMessage(message) }
                     }
                 }
             }
@@ -248,6 +266,8 @@ class GuestClient(
     companion object {
         private const val CONNECT_TIMEOUT_MS = 5_000
         private const val MAX_RECONNECT_ATTEMPTS = 12
+        /** Extra tries for a join that has never connected; see [connectLoop]. */
+        private const val MAX_INITIAL_ATTEMPTS = 2
         private const val PING_INTERVAL_MS = 4_000L
         private const val READ_TIMEOUT_MS = 30_000
     }
