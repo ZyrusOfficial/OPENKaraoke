@@ -243,22 +243,23 @@ class ProtocolCompatibilityTest {
             searchedByHost = true,
             hostKeyCount = 2,
         )
-        // Built by hand the way an old host actually emitted it — without the
-        // `searchedBy` field, and with `searchedByHost` still present (the field
-        // whose name used to trip a naive substring check).
-        val oldHostJson =
-            """{"requestId":"r1","songs":[],"error":null,"searchedByHost":true,"hostKeyCount":2}"""
+        val json = NetworkProtocol.json.encodeToString(HostToClient.serializer(), results)
+        // Remove exactly the `searchedBy` field — the encoder keeps everything else
+        // (including the polymorphic type discriminator an old host also emitted),
+        // so the result is byte-for-byte what a pre-router build sent. The naive
+        // substring check this replaces also matched `searchedByHost`.
+        val marker = "\"searchedBy\":"
+        val at = json.indexOf(marker)
+        assertTrue("payload should carry searchedBy: $json", at >= 0)
+        val valueStart = at + marker.length
+        val valueEnd = json.indexOf('"', valueStart + 1) + 1
+        val oldHostJson = json.removeRange(at until valueEnd)
+
         val back = NetworkProtocol.json
             .decodeFromString(HostToClient.serializer(), oldHostJson) as HostToClient.SearchResults
         assertEquals("r1", back.requestId)
         assertEquals("", back.searchedBy)
         assertTrue(back.searchedByHost)
         assertEquals(2, back.hostKeyCount)
-
-        // And the current build still round-trips the field it added.
-        val json = NetworkProtocol.json.encodeToString(HostToClient.serializer(), results)
-        val current = NetworkProtocol.json
-            .decodeFromString(HostToClient.serializer(), json) as HostToClient.SearchResults
-        assertEquals("", current.searchedBy)
     }
 }

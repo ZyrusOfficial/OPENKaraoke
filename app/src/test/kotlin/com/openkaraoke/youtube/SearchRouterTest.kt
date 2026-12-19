@@ -191,11 +191,14 @@ class SearchRouterTest {
         val gate = CompletableDeferred<Unit>()
         remoteBehaviour = { _, _ -> gate.await(); listOf(video("shared")) }
 
-        // Unconfined starts each search synchronously on this thread until its first
-        // suspension, so the leader is provably registered on the gate before the
-        // second call looks for it — no dispatcher-ordering luck involved.
-        val first = async(Dispatchers.Unconfined) { router().search("bohemian rhapsody", null) }
-        val second = async(Dispatchers.Unconfined) { router().search("Bohemian   Rhapsody", null) }
+        // ONE router instance — coalescing lives in its inFlight map, so a second
+        // router() call would be a separate leader executing its own API call.
+        // Unconfined then starts each search synchronously on this thread until its
+        // first suspension, so the leader is provably registered on the gate before
+        // the second call looks for it — no dispatcher-ordering luck involved.
+        val shared = router()
+        val first = async(Dispatchers.Unconfined) { shared.search("bohemian rhapsody", null) }
+        val second = async(Dispatchers.Unconfined) { shared.search("Bohemian   Rhapsody", null) }
         gate.complete(Unit)
         val results = listOf(first.await(), second.await())
 
