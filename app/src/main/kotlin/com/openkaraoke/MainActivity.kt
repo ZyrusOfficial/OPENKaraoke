@@ -2012,7 +2012,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             is HostToClient.QuotaInventory -> {
-                youtubeQuota = message.entries
+                youtubeQuota = msg.entries
                 refreshSearchNote()
             }
             is HostToClient.Error -> {
