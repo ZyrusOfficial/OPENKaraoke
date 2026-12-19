@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -50,6 +51,36 @@ class GuestClientTest {
         assertTrue(
             "a first join must not claim to be reconnecting: $reconnecting",
             reconnecting.isEmpty()
+        )
+    }
+
+    @Test
+    fun `join dials the configured port, not the socket's own port`() = runBlocking {
+        // Regression: inside Socket().apply, `port` resolved to Socket.getPort()
+        // (0 while unconnected) and shadowed the client's port — every join was
+        // refused on port 0 regardless of the address field. A listening loopback
+        // socket proves the configured port is the one actually dialled: TCP
+        // completes and onConnected fires; dialling 0 would be refused instead.
+        val listener = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        val realPort = listener.localPort
+        val connected = CountDownLatch(1)
+        val client = GuestClient(
+            hostAddress = "127.0.0.1",
+            port = realPort,
+            guestId = "guest-port-test",
+            guestName = "Test",
+            sampleRate = 44_100,
+            onConnected = { connected.countDown() },
+            mainDispatcher = Dispatchers.Unconfined,
+        )
+        client.connect()
+        val reachedListener = connected.await(10, TimeUnit.SECONDS)
+        client.disconnect()
+        listener.close()
+        assertTrue(
+            "connect must complete against port $realPort — a wrong dial port shows up " +
+                "here as a refusal and a timeout",
+            reachedListener
         )
     }
 }

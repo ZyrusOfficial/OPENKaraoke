@@ -117,10 +117,15 @@ class GuestClient(
     /** @return null when connected, otherwise the failure reason. */
     private suspend fun tryConnect(): String? {
         return try {
+            // Built *before* apply: inside Socket().apply the name `port` resolves to
+            // the receiver's own Socket.getPort() — 0 on an unconnected socket — which
+            // shadows this client's port. That made every join dial port 0 and be
+            // refused, no matter what the address field or the discovery beacon said.
+            val target = InetSocketAddress(hostAddress, port)
             val s = Socket().apply {
                 tcpNoDelay = true
                 keepAlive = true
-                connect(InetSocketAddress(hostAddress, port), CONNECT_TIMEOUT_MS)
+                connect(target, CONNECT_TIMEOUT_MS)
                 // The host pings every 5 s, so silence for 30 s means the link is dead.
                 soTimeout = READ_TIMEOUT_MS
             }
