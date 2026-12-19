@@ -371,8 +371,12 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(heardRooms) { nearbyRooms = heardRooms }
 
                 val hostConsole: @Composable () -> Unit = {
+                    val consoleLyrics by localCatalogPlayer.lyrics.collectAsState()
+                    val consoleLyricsPos by localCatalogPlayer.positionMs.collectAsState()
                     HostPhoneScreen(
                         roomState = hostRoomState,
+                        lyrics = consoleLyrics,
+                        lyricsPositionMs = consoleLyricsPos,
                         youtubeQuotaAvailable = youtubeQuota.any { it.available },
                         hasExternalTv = hasExternalTv,
                         tvOutputModeLabel = when {
@@ -743,8 +747,12 @@ class MainActivity : ComponentActivity() {
                             // TV feed (a mirroring dongle / MediaProjection duplicate).
                             // The stage stays mounted underneath so opening the console
                             // never reloads the YouTube player.
+                            val stageLyrics by localCatalogPlayer.lyrics.collectAsState()
+                            val stageLyricsPos by localCatalogPlayer.positionMs.collectAsState()
                             LocalStageScreen(
                                 roomState = hostRoomState,
+                                lyrics = stageLyrics,
+                                lyricsPositionMs = stageLyricsPos,
                                 onOpenControls = { showHostControlsSheet = true },
                                 onToggleQr = {
                                     val state = AppContainer.getRoomManager().toggleQrVisible()
@@ -1302,10 +1310,15 @@ class MainActivity : ComponentActivity() {
                     // The catalog travels with every answer: guests get the same
                     // local-first list the host's own bar shows. A broken index is
                     // not an error - it just contributes nothing.
+                    // The ranker scans ~47k members and is pure CPU: on IO, because
+                    // this launch is Main and blocking here froze the whole host UI
+                    // for the duration of every guest's search.
                     val localSongs = runCatching {
-                        AppContainer.getCatalogRepository(applicationContext)
-                            .awaitIndex()?.search(query, LocalCatalogRanker.DEFAULT_LIMIT)
-                            ?: emptyList()
+                        withContext(Dispatchers.IO) {
+                            AppContainer.getCatalogRepository(applicationContext)
+                                .awaitIndex()?.search(query, LocalCatalogRanker.DEFAULT_LIMIT)
+                                ?: emptyList()
+                        }
                     }.getOrDefault(emptyList())
                     // The router answers the YouTube half: cache, this phone's keys,
                     // then delegation to the next member with capacity.
@@ -1802,7 +1815,9 @@ class MainActivity : ComponentActivity() {
             // spliced in front of the YouTube rows (the panel splits them back out by
             // the local: prefix). Neither half may fail the other - a dead network or
             // a missing index still returns whatever answered.
-            val localDef = async {
+            // IO dispatcher: the ~47k-member ranker is pure CPU and this async would
+            // otherwise inherit Main — blocking the host UI for the whole local half.
+            val localDef = async(Dispatchers.IO) {
                 runCatching {
                     AppContainer.getCatalogRepository(applicationContext)
                         .awaitIndex()?.search(query, LocalCatalogRanker.DEFAULT_LIMIT)
@@ -2000,9 +2015,14 @@ class MainActivity : ComponentActivity() {
                 // inventory truthful about whatever we just spent.
                 val query = msg.query.take(200)
                 lifecycleScope.launch {
+                    // The API call is blocking HTTP under the hood: on IO, or this
+                    // phone's own UI freezes for the full round-trip every time the
+                    // host delegates a search to it.
                     val result = runCatching {
-                        AppContainer.getYouTubeApi(applicationContext)
-                            .search(query).map { it.toSong() }
+                        withContext(Dispatchers.IO) {
+                            AppContainer.getYouTubeApi(applicationContext)
+                                .search(query).map { it.toSong() }
+                        }
                     }
                     sendQuotaReport()
                     guestClient?.send(
@@ -2212,7 +2232,11 @@ class MainActivity : ComponentActivity() {
             // no keys — never routed, never cached, never counted against anyone.
             val localApi = AppContainer.getYouTubeApi(applicationContext)
             lifecycleScope.launch {
-                val res = runCatching { localApi.search(query).map { it.toSong() } }
+                // Links and bare ids resolve without I/O, but any fall-through to
+                // the API does HTTP — keep it off Main either way.
+                val res = runCatching {
+                    withContext(Dispatchers.IO) { localApi.search(query).map { it.toSong() } }
+                }
                 withContext(Dispatchers.Main) {
                     // The user may have typed something else while this ran.
                     if (reqId != activeSearchRequestId) return@withContext

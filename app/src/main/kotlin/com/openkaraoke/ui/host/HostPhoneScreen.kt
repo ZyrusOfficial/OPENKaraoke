@@ -55,6 +55,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.openkaraoke.model.RoomState
 import com.openkaraoke.model.Song
+import com.openkaraoke.synth.LyricsTimeline
 import com.openkaraoke.ui.components.EmptyState
 import com.openkaraoke.ui.components.Hairline
 import com.openkaraoke.ui.components.SectionLabel
@@ -129,6 +130,9 @@ fun HostPhoneScreen(
     onMoveSongUp: (Int) -> Unit = {},
     onVideoEnded: () -> Unit = {},
     onLeaveRoom: () -> Unit = {},
+    /** Lyrics for the TV preview dialog — same stage, same wipe, as the real TV. */
+    lyrics: LyricsTimeline? = null,
+    lyricsPositionMs: Long = 0L,
 ) {
     val hostIp = roomState.hostIp.ifBlank { "0.0.0.0" }
     val hostAddress = "$hostIp:${roomState.hostPort}"
@@ -371,7 +375,9 @@ fun HostPhoneScreen(
                     roomState = roomState,
                     showQr = roomState.qrVisible,
                     enablePlayer = !hasExternalTv,
-                    onVideoEnded = onVideoEnded
+                    onVideoEnded = onVideoEnded,
+                    lyrics = lyrics,
+                    lyricsPositionMs = lyricsPositionMs
                 )
                 IconButton(
                     onClick = { showTvPreview = false },
