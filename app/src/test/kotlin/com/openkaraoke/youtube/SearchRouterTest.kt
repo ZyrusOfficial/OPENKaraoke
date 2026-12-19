@@ -2,10 +2,10 @@ package com.openkaraoke.youtube
 
 import com.openkaraoke.model.Song
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -191,9 +191,11 @@ class SearchRouterTest {
         val gate = CompletableDeferred<Unit>()
         remoteBehaviour = { _, _ -> gate.await(); listOf(video("shared")) }
 
-        val first = async { router().search("bohemian rhapsody", null) }
-        val second = async { router().search("Bohemian   Rhapsody", null) } // same folded key
-        yield()
+        // Unconfined starts each search synchronously on this thread until its first
+        // suspension, so the leader is provably registered on the gate before the
+        // second call looks for it — no dispatcher-ordering luck involved.
+        val first = async(Dispatchers.Unconfined) { router().search("bohemian rhapsody", null) }
+        val second = async(Dispatchers.Unconfined) { router().search("Bohemian   Rhapsody", null) }
         gate.complete(Unit)
         val results = listOf(first.await(), second.await())
 
@@ -209,6 +211,9 @@ class SearchRouterTest {
     fun `a pasted link resolves locally with no quota and no cache entry`() = runBlocking {
         hostKeys = 1
         hostHealthy = 1
+        // The router short-circuits links before it refreshes the host entry, so the
+        // inventory needs the entry created here for the usedToday assertion below.
+        inventory.refreshHost(1, 1)
 
         val outcome = router().search("dQw4w9WgXcQ", null)
 
