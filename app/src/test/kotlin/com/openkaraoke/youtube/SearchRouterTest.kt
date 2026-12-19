@@ -240,6 +240,7 @@ class SearchRouterTest {
         videoId = "v$id".take(11).padEnd(11, '0'),
         title = "Song $id",
         channel = "Channel",
+        thumbnailUrl = "",
     )
 
     private class MemoryStorage : SearchResultCache.Storage {

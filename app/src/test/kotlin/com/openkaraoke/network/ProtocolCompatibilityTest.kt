@@ -212,7 +212,12 @@ class ProtocolCompatibilityTest {
             .decodeFromString(HostToClient.serializer(), execJson) as HostToClient.ExecuteSearch
         assertEquals("bohemian rhapsody", execBack.query)
 
-        val song = com.openkaraoke.model.Song(videoId = "dQw4w9WgXcQ", title = "T", channel = "C")
+        val song = com.openkaraoke.model.Song(
+            videoId = "dQw4w9WgXcQ",
+            title = "T",
+            channel = "C",
+            thumbnailUrl = "",
+        )
         val result = ClientToHost.SearchExecuteResult(requestId = "r1", songs = listOf(song), error = null)
         val resultJson = NetworkProtocol.json.encodeToString(ClientToHost.serializer(), result)
         val resultBack = NetworkProtocol.json
