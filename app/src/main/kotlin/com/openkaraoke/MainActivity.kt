@@ -100,7 +100,6 @@ import com.openkaraoke.youtube.YouTubeApi
 import com.openkaraoke.model.YouTubeQuota
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -342,6 +341,14 @@ class MainActivity : ComponentActivity() {
         localIpAddress = HostServer.getHostIpAddress(this)
         val lastHost = AppContainer.getLastHost(this)
 
+        // Warm the catalog at app open: the first-ever run downloads the ~800 KB
+        // index once, later runs parse it from disk — either way it is ready before
+        // the first search or browse instead of blocking one. Best effort: a dead
+        // network still falls back to the on-demand load.
+        lifecycleScope.launch {
+            runCatching { AppContainer.getCatalogRepository(applicationContext).awaitIndex() }
+        }
+
         // Master control expires on its own after 8 h, and nothing else notices an
         // expiry: the grant vanishes from current() but masterClientId and the room's
         // masterGuestId keep claiming someone is in charge. Sweep once a minute and
@@ -441,6 +448,7 @@ class MainActivity : ComponentActivity() {
                         isSearching = isSearching,
                         searchError = searchError,
                         onSearchSongs = { query -> performHostSearch(query) },
+                        onSearchYouTube = { query -> performHostYouTubeSearch(query) },
                         queueCount = hostRoomState.queue.size,
                         onRemoveGuest = { targetId, name -> confirmKick(targetId, name) },
                         onAddSong = { song ->
@@ -832,6 +840,7 @@ class MainActivity : ComponentActivity() {
                                 guestClient?.send(ClientToHost.NextRequest(guestId))
                             },
                             onSearchSongs = { query -> performGuestSearch(query) },
+                            onSearchYouTube = { query -> hostSearchYouTube(query) },
                             onAddSong = { song ->
                                 guestClient?.send(ClientToHost.AddSong(song, guestId))
                             },
@@ -1112,9 +1121,17 @@ class MainActivity : ComponentActivity() {
                 val guestId = server?.sessions?.guestIdFor(clientId) ?: return
                 // The id travels with the song so a later authority check never has to
                 // guess from a name. The socket's identity wins over the payload's claim.
-                // Validate the video id at the wire boundary: it lands in an iframe URL
-                // and an inline script on the host's WebView.
-                if (!YouTubeApi.isValidVideoId(message.song.videoId)) {
+                // Validate at the wire boundary: YouTube ids land in an iframe URL and
+                // an inline script on the host's WebView, while catalog songs are
+                // `local:` refs the host decodes itself — both must be well-formed,
+                // neither may be arbitrary text.
+                val videoId = message.song.videoId
+                val wellFormed = if (LocalSongRef.isLocal(videoId)) {
+                    LocalSongRef.decode(videoId) != null
+                } else {
+                    YouTubeApi.isValidVideoId(videoId)
+                }
+                if (!wellFormed) {
                     server?.sendToClient(clientId, HostToClient.Error("That video link is not valid."))
                     return
                 }
@@ -1307,32 +1324,43 @@ class MainActivity : ComponentActivity() {
                 searchLastAtMs[clientId] = nowMs
                 val query = message.query.take(200)
                 lifecycleScope.launch {
-                    // The catalog travels with every answer: guests get the same
-                    // local-first list the host's own bar shows. A broken index is
-                    // not an error - it just contributes nothing.
-                    // The ranker scans ~47k members and is pure CPU: on IO, because
-                    // this launch is Main and blocking here froze the whole host UI
-                    // for the duration of every guest's search.
-                    val localSongs = runCatching {
-                        withContext(Dispatchers.IO) {
-                            AppContainer.getCatalogRepository(applicationContext)
-                                .awaitIndex()?.search(query, LocalCatalogRanker.DEFAULT_LIMIT)
-                                ?: emptyList()
-                        }
-                    }.getOrDefault(emptyList())
-                    // The router answers the YouTube half: cache, this phone's keys,
-                    // then delegation to the next member with capacity.
+                    val keyCount = hostPoolKeyCount()
+                    if (!message.youtube) {
+                        // Catalog first — the default answer is the local index:
+                        // no quota, no keys, no member round trips. The ranker scans
+                        // ~47k members and is pure CPU, so it runs on IO (this
+                        // launch is Main); a broken index just contributes nothing.
+                        val localSongs = runCatching {
+                            withContext(Dispatchers.IO) {
+                                AppContainer.getCatalogRepository(applicationContext)
+                                    .awaitIndex()?.search(query, LocalCatalogRanker.DEFAULT_LIMIT)
+                                    ?: emptyList()
+                            }
+                        }.getOrDefault(emptyList())
+                        server?.sendToClient(
+                            clientId,
+                            HostToClient.SearchResults(
+                                requestId = message.requestId,
+                                songs = localSongs,
+                                searchedByHost = true,
+                                hostKeyCount = keyCount,
+                                searchedBy = "catalog"
+                            )
+                        )
+                        return@launch
+                    }
+                    // The explicit "Search on YouTube instead" backup: cache, this
+                    // phone's keys, then delegation to the next member with capacity.
                     val outcome = withContext(Dispatchers.IO) {
                         searchRouter.search(query, server?.masterClientId)
                     }
                     broadcastQuotaInventory()
-                    val keyCount = hostPoolKeyCount()
                     when (val result = outcome) {
                         is SearchRouter.Outcome.Served -> server?.sendToClient(
                             clientId,
                             HostToClient.SearchResults(
                                 requestId = message.requestId,
-                                songs = localSongs + result.songs,
+                                songs = result.songs,
                                 searchedByHost = result.searchedByHost,
                                 hostKeyCount = keyCount,
                                 searchedBy = result.searchedBy
@@ -1342,7 +1370,7 @@ class MainActivity : ComponentActivity() {
                             clientId,
                             HostToClient.SearchResults(
                                 requestId = message.requestId,
-                                songs = localSongs,
+                                songs = emptyList(),
                                 error = result.error,
                                 searchedByHost = true,
                                 hostKeyCount = keyCount
@@ -1769,10 +1797,11 @@ class MainActivity : ComponentActivity() {
         searchRouteNote = routeNoteBase + inventoryNote()
     }
 
-    /** Human line for who answered: the cache, this room's host, or a member's keys. */
+    /** Human line for who answered: the catalog, the cache, this room's host, or a member's keys. */
     private fun searchedViaNote(searchedBy: String): String = when {
         searchedBy.isBlank() ->
             MasterSearchPolicy.describe(MasterSearchPolicy.Route.HOST, hasMasterControl)
+        searchedBy == "catalog" -> "From the room's catalog — no quota spent."
         searchedBy == "cache" -> "From the room's search cache — no quota spent."
         searchedBy == "Host" -> "With the host's keys."
         else -> "With $searchedBy's keys."
@@ -1811,41 +1840,50 @@ class MainActivity : ComponentActivity() {
         // number stands in: an older search finishing late must not overwrite a newer one.
         val seq = ++hostSearchSeq
         lifecycleScope.launch {
-            // The unified search bar runs both indexes at once: the local catalog is
-            // spliced in front of the YouTube rows (the panel splits them back out by
-            // the local: prefix). Neither half may fail the other - a dead network or
-            // a missing index still returns whatever answered.
-            // IO dispatcher: the ~47k-member ranker is pure CPU and this async would
-            // otherwise inherit Main — blocking the host UI for the whole local half.
-            val localDef = async(Dispatchers.IO) {
-                runCatching {
+            // Catalog first: the default search answers from the local index only —
+            // no keys, no quota, no YouTube round trip, so it is instant. The
+            // YouTube half runs only when the user taps "Search on YouTube instead"
+            // (performHostYouTubeSearch). A missing index just contributes nothing.
+            val local = runCatching {
+                withContext(Dispatchers.IO) {
                     AppContainer.getCatalogRepository(applicationContext)
                         .awaitIndex()?.search(query, LocalCatalogRanker.DEFAULT_LIMIT)
                         ?: emptyList()
-                }.getOrDefault(emptyList())
-            }
-            // The router owns the YouTube half: cache, then this phone's keys, then
-            // the next member with capacity — never a bare local API call.
-            val ytDef = async {
-                withContext(Dispatchers.IO) {
-                    searchRouter.search(query, hostServer?.masterClientId)
                 }
+            }.getOrDefault(emptyList())
+            withContext(Dispatchers.Main) {
+                if (seq != hostSearchSeq) return@withContext
+                isSearching = false
+                searchResults = local
+                routeNoteBase = if (local.isEmpty()) "" else "From the catalog."
+                refreshSearchNote()
             }
-            val local = localDef.await()
-            val yt = ytDef.await()
+        }
+    }
+
+    /** The backup rung: the router's YouTube ladder, on explicit request only. */
+    private fun performHostYouTubeSearch(query: String) {
+        if (query.isBlank()) return
+        isSearching = true
+        searchError = null
+        val seq = ++hostSearchSeq
+        lifecycleScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                searchRouter.search(query, hostServer?.masterClientId)
+            }
             withContext(Dispatchers.Main) {
                 if (seq != hostSearchSeq) return@withContext
                 isSearching = false
                 broadcastQuotaInventory()
-                when (val outcome = yt) {
+                when (val result = outcome) {
                     is SearchRouter.Outcome.Served -> {
-                        searchResults = local + outcome.songs
-                        routeNoteBase = searchedViaNote(outcome.searchedBy)
+                        searchResults = result.songs
+                        routeNoteBase = searchedViaNote(result.searchedBy)
                         refreshSearchNote()
                     }
                     is SearchRouter.Outcome.Exhausted -> {
-                        searchResults = local
-                        searchError = outcome.error
+                        searchResults = emptyList()
+                        searchError = result.error
                     }
                 }
             }
@@ -2264,6 +2302,19 @@ class MainActivity : ComponentActivity() {
         routeNoteBase = MasterSearchPolicy.describe(MasterSearchPolicy.Route.HOST, hasMasterControl)
         refreshSearchNote()
         guestClient?.send(ClientToHost.SearchSongs(query, reqId, guestId))
+    }
+
+    /**
+     * The guest's explicit "Search on YouTube instead" backup: same bar, but the
+     * host runs the router ladder (quota keys) instead of the catalog answer.
+     */
+    private fun hostSearchYouTube(query: String) {
+        if (query.isBlank()) return
+        val reqId = UUID.randomUUID().toString()
+        activeSearchRequestId = reqId
+        routeNoteBase = MasterSearchPolicy.describe(MasterSearchPolicy.Route.HOST, hasMasterControl)
+        refreshSearchNote()
+        guestClient?.send(ClientToHost.SearchSongs(query, reqId, guestId, youtube = true))
     }
 
     private fun toggleGuestMic() {

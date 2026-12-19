@@ -25,11 +25,13 @@ import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +70,8 @@ fun SongSearchPanel(
     errorMessage: String?,
     hasYouTubeApiKey: Boolean,
     onSearch: (String) -> Unit,
+    /** Runs the explicit YouTube backup for [query]; hidden when the caller omits it. */
+    onSearchYouTube: (String) -> Unit = {},
     onAddSong: (Song) -> Unit,
     /** Where the search runs ("with the host's keys", "with this phone's keys"), or blank. */
     helperNote: String = "",
@@ -78,6 +82,10 @@ fun SongSearchPanel(
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val recentlyAddedIds = remember { mutableStateListOf<String>() }
+
+    // The YouTube backup button only appears once a search has actually run for the
+    // query on screen — never while the user is still typing.
+    val searchedQuery = remember { mutableStateOf<String?>(null) }
 
     // One merged list in (the host splices the catalog in front of YouTube), two
     // audiences out: local: rows are the catalog section, everything else is
@@ -90,10 +98,7 @@ fun SongSearchPanel(
             value = query,
             onValueChange = onQueryChange,
             placeholder = {
-                Text(
-                    if (hasYouTubeApiKey) "Song title, artist, or a YouTube link"
-                    else "Paste a YouTube link or video ID"
-                )
+                Text("Song title, artist, or a YouTube link")
             },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             trailingIcon = {
@@ -111,7 +116,10 @@ fun SongSearchPanel(
             keyboardActions = KeyboardActions(
                 onSearch = {
                     keyboard?.hide()
-                    if (query.isNotBlank()) onSearch(query)
+                    if (query.isNotBlank()) {
+                        searchedQuery.value = query
+                        onSearch(query)
+                    }
                 }
             ),
             modifier = Modifier.fillMaxWidth()
@@ -124,12 +132,31 @@ fun SongSearchPanel(
                 label = if (isSearching) "Searching…" else "Search",
                 onClick = {
                     keyboard?.hide()
+                    searchedQuery.value = query
                     onSearch(query)
                 },
                 enabled = query.isNotBlank(),
                 loading = isSearching,
                 modifier = Modifier.weight(1f)
             )
+        }
+
+        // The explicit YouTube backup: appears only after a search has run for the
+        // query on screen. Keyless rooms still see it — tapping it says plainly that
+        // no key is configured, which is the honest answer for a catalog-only setup.
+        if (!isSearching && query.isNotBlank() && searchedQuery.value == query) {
+            Spacer(Modifier.height(Space.xs))
+            OutlinedButton(
+                onClick = {
+                    keyboard?.hide()
+                    searchedQuery.value = query
+                    onSearchYouTube(query)
+                },
+                enabled = !isSearching,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Search on YouTube instead")
+            }
         }
 
         if (helperNote.isNotBlank()) {
@@ -158,8 +185,8 @@ fun SongSearchPanel(
         if (!hasYouTubeApiKey) {
             Spacer(Modifier.height(Space.sm))
             Text(
-                text = "No YouTube key set, so search is off. Pasting a link still works, and " +
-                    "the sample tracks below play. Add a key in Settings.",
+                text = "No YouTube key set, so the YouTube backup is off. Catalog search, " +
+                    "browsing, and pasted links still work. Add a key in Settings.",
                 style = MaterialTheme.typography.bodySmall,
                 color = StagePalette.Amber
             )

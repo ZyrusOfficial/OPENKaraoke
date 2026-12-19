@@ -265,4 +265,30 @@ class ProtocolCompatibilityTest {
         assertTrue(back.searchedByHost)
         assertEquals(2, back.hostKeyCount)
     }
+
+    @Test
+    fun `a search request from an old guest has no youtube flag`() {
+        // Pre-backup guests sent query/requestId/guestId only. The `youtube` field
+        // defaults to false — the catalog answer — so an old guest's search still
+        // gets a reply from a new host instead of failing to decode.
+        val full = NetworkProtocol.json.encodeToString(
+            ClientToHost.serializer(),
+            ClientToHost.SearchSongs(query = "bohemian", requestId = "r1", guestId = "g1", youtube = true),
+        )
+        val oldGuestJson = full.replace(Regex(""","youtube":true"""), "")
+        assertTrue("fixture should not still contain the flag", !oldGuestJson.contains("youtube"))
+        val decoded = NetworkProtocol.json
+            .decodeFromString(ClientToHost.serializer(), oldGuestJson) as ClientToHost.SearchSongs
+        assertFalse(decoded.youtube)
+        assertEquals("bohemian", decoded.query)
+
+        // The explicit backup flag round-trips for guests that do send it.
+        val json = NetworkProtocol.json.encodeToString(
+            ClientToHost.serializer(),
+            ClientToHost.SearchSongs(query = "bohemian", requestId = "r2", guestId = "g1", youtube = true),
+        )
+        val back = NetworkProtocol.json
+            .decodeFromString(ClientToHost.serializer(), json) as ClientToHost.SearchSongs
+        assertTrue(back.youtube)
+    }
 }

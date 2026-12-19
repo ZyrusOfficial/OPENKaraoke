@@ -157,8 +157,18 @@ sealed class ClientToHost {
     /** Show [text] on the TV stage for a few seconds (the videoke message board). */
     @Serializable
     data class ShowMessage(val guestId: String, val text: String) : ClientToHost()
+    /**
+     * Search the room. The default answer is the catalog (fast, no quota); [youtube]
+     * asks for the explicit "Search on YouTube instead" backup, which spends keys.
+     * Additive with a default so old guests decode unchanged on a new host.
+     */
     @Serializable
-    data class SearchSongs(val query: String, val requestId: String, val guestId: String) : ClientToHost()
+    data class SearchSongs(
+        val query: String,
+        val requestId: String,
+        val guestId: String,
+        val youtube: Boolean = false,
+    ) : ClientToHost()
 
     /**
      * "Here is my YouTube key capacity — put it in the room's inventory."

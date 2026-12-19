@@ -149,6 +149,8 @@ fun GuestPhoneScreen(
     onSendMessage: (String) -> Unit = {},
     onRequestNext: () -> Unit = {},
     onSearchSongs: (String) -> Unit = {},
+    /** The explicit "Search on YouTube instead" backup for a search already run. */
+    onSearchYouTube: (String) -> Unit = {},
     onAddSong: (Song) -> Unit = {},
     /** Songs currently queued; shown so a full queue is visible before tapping Add. */
     queueCount: Int = -1,
@@ -237,6 +239,7 @@ fun GuestPhoneScreen(
                             hasYouTubeApiKey = roomState.hasYouTubeApiKey ||
                                 masterUsesOwnKeys || youtubeQuotaAvailable,
                             onSearch = onSearchSongs,
+                            onSearchYouTube = onSearchYouTube,
                             onAddSong = onAddSong,
                             helperNote = searchRouteNote,
                             queueCount = queueCount,

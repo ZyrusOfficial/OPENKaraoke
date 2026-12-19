@@ -117,6 +117,8 @@ fun HostPhoneScreen(
     isSearching: Boolean = false,
     searchError: String? = null,
     onSearchSongs: (String) -> Unit = {},
+    /** The explicit "Search on YouTube instead" backup for a search already run. */
+    onSearchYouTube: (String) -> Unit = {},
     onAddSong: (Song) -> Unit = {},
     /** Songs currently queued; shown so a full queue is visible before tapping Add. */
     queueCount: Int = -1,
@@ -357,6 +359,7 @@ fun HostPhoneScreen(
                         errorMessage = searchError,
                         hasYouTubeApiKey = roomState.hasYouTubeApiKey || youtubeQuotaAvailable,
                         onSearch = onSearchSongs,
+                        onSearchYouTube = onSearchYouTube,
                         onAddSong = onAddSong,
                         queueCount = queueCount
                     )
