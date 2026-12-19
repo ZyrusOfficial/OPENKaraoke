@@ -253,7 +253,10 @@ class ProtocolCompatibilityTest {
         assertTrue("payload should carry searchedBy: $json", at >= 0)
         val valueStart = at + marker.length
         val valueEnd = json.indexOf('"', valueStart + 1) + 1
-        val oldHostJson = json.removeRange(at until valueEnd)
+        // Take the preceding comma too: kotlinx rejects a trailing comma even in
+        // lenient mode, and `searchedBy` is the last field in the payload.
+        val start = json.lastIndexOf(',', at).let { if (it >= 0) it else at }
+        val oldHostJson = json.removeRange(start until valueEnd)
 
         val back = NetworkProtocol.json
             .decodeFromString(HostToClient.serializer(), oldHostJson) as HostToClient.SearchResults
