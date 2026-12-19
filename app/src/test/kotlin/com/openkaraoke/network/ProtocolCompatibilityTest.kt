@@ -245,7 +245,8 @@ class ProtocolCompatibilityTest {
         )
         val json = NetworkProtocol.json.encodeToString(HostToClient.serializer(), results)
         val oldHostJson = json.replace(Regex(""""searchedBy":"[^"]*""""), "")
-        assertTrue(!oldHostJson.contains("searchedBy"))
+        // The colon matters: `searchedByHost` legitimately remains in the payload.
+        assertTrue(!oldHostJson.contains("\"searchedBy\":"))
         val back = NetworkProtocol.json
             .decodeFromString(HostToClient.serializer(), oldHostJson) as HostToClient.SearchResults
         assertEquals("", back.searchedBy)

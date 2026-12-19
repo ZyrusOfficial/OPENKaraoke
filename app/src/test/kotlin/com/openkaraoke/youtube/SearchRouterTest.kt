@@ -47,7 +47,8 @@ class SearchRouterTest {
 
     @Test
     fun `the host serves first and books the quota`() = runBlocking {
-        inventory.refreshHost(1, 1)
+        hostKeys = 1
+        hostHealthy = 1
         val outcome = router().search("bohemian rhapsody", masterClientId = null)
 
         assertTrue(outcome is SearchRouter.Outcome.Served)
@@ -62,7 +63,8 @@ class SearchRouterTest {
 
     @Test
     fun `a fresh cache answer spends no quota at all`() = runBlocking {
-        inventory.refreshHost(1, 1)
+        hostKeys = 1
+        hostHealthy = 1
         val first = router().search("adele hello", masterClientId = null)
         assertTrue(first is SearchRouter.Outcome.Served)
 
@@ -81,7 +83,8 @@ class SearchRouterTest {
 
     @Test
     fun `an out-of-quota host delegates to the next member`() = runBlocking {
-        inventory.refreshHost(1, 0) // host spent its day
+        hostKeys = 1
+        hostHealthy = 0 // host spent its day
         inventory.report("g1", "Alice", keyCount = 2, healthyKeys = 2, preferFirst = false)
 
         val outcome = router().search("take on me", masterClientId = null)
@@ -97,7 +100,8 @@ class SearchRouterTest {
 
     @Test
     fun `the master's preferFirst keys are spent before the host's`() = runBlocking {
-        inventory.refreshHost(1, 1)
+        hostKeys = 1
+        hostHealthy = 1
         inventory.report("g1", "Master Phone", keyCount = 1, healthyKeys = 1, preferFirst = true)
 
         val outcome = router().search("hello", masterClientId = "g1")
@@ -111,7 +115,8 @@ class SearchRouterTest {
 
     @Test
     fun `a dozing member times out and the next one serves`() = runBlocking {
-        inventory.refreshHost(0, 0)
+        hostKeys = 0
+        hostHealthy = 0
         inventory.report("g1", "Sleepy", keyCount = 1, healthyKeys = 1, preferFirst = false)
         inventory.report("g2", "Awake", keyCount = 1, healthyKeys = 1, preferFirst = false)
         remoteBehaviour = { guestId, _ ->
@@ -131,7 +136,8 @@ class SearchRouterTest {
 
     @Test
     fun `a quota verdict from a member empties it and the room moves on`() = runBlocking {
-        inventory.refreshHost(0, 0)
+        hostKeys = 0
+        hostHealthy = 0
         inventory.report("g1", "Full", keyCount = 1, healthyKeys = 1, preferFirst = false)
         inventory.report("g2", "Fresh", keyCount = 1, healthyKeys = 1, preferFirst = false)
         remoteBehaviour = { guestId, _ ->
@@ -150,7 +156,8 @@ class SearchRouterTest {
 
     @Test
     fun `a failed host search falls through to the members`() = runBlocking {
-        inventory.refreshHost(1, 1)
+        hostKeys = 1
+        hostHealthy = 1
         inventory.report("g1", "Alice", keyCount = 1, healthyKeys = 1, preferFirst = false)
         localBehaviour = { throw IOException("host network is down") }
 
@@ -162,7 +169,8 @@ class SearchRouterTest {
 
     @Test
     fun `nobody with capacity reports the reset instead of an empty list`() = runBlocking {
-        inventory.refreshHost(1, 0)
+        hostKeys = 1
+        hostHealthy = 0
         inventory.report("g1", "Alice", keyCount = 1, healthyKeys = 0, preferFirst = false)
 
         val outcome = router().search("any song at all", null)
@@ -177,7 +185,8 @@ class SearchRouterTest {
 
     @Test
     fun `identical in-flight queries share one execution`() = runBlocking {
-        inventory.refreshHost(0, 0)
+        hostKeys = 0
+        hostHealthy = 0
         inventory.report("g1", "Alice", keyCount = 1, healthyKeys = 1, preferFirst = false)
         val gate = CompletableDeferred<Unit>()
         remoteBehaviour = { _, _ -> gate.await(); listOf(video("shared")) }
@@ -198,7 +207,8 @@ class SearchRouterTest {
 
     @Test
     fun `a pasted link resolves locally with no quota and no cache entry`() = runBlocking {
-        inventory.refreshHost(1, 1)
+        hostKeys = 1
+        hostHealthy = 1
 
         val outcome = router().search("dQw4w9WgXcQ", null)
 
@@ -213,7 +223,8 @@ class SearchRouterTest {
     @Test
     fun `a stale cache entry is served when the room is out of quota`() = runBlocking {
         // Answer once, then let the fresh window lapse while everyone runs dry.
-        inventory.refreshHost(1, 1)
+        hostKeys = 1
+        hostHealthy = 1
         assertTrue(router().search("stale song", null) is SearchRouter.Outcome.Served)
         clock += SearchResultCache.FRESH_MS + 1
         hostHealthy = 0
