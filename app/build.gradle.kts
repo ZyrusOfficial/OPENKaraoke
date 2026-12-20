@@ -33,7 +33,12 @@ android {
 
     defaultConfig {
         applicationId = "com.openkaraoke"
-        minSdk = 28
+        // Floor is API 27 (Android 8.1): the target device reports "Android 9" in
+        // its settings marketing but runs build #27 — adb said it exactly:
+        // INSTALL_FAILED_OLDER_SDK "Requires newer sdk version #28 (current
+        // version is #27)". Every build with minSdk 28 could never install there.
+        // D8 emits dex.038 for minSdk 27 (Android 8.0's format), which 8.1 reads.
+        minSdk = 27
         targetSdk = 36
         // CI passes -PversionCode=<run number> so each published build supersedes
         // the previous one (Android refuses to install a lower versionCode).

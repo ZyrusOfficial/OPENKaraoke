@@ -90,12 +90,12 @@ jobs:
               print('::warning::test task failed but no JUnit XML failure elements were found')
           PY
 
-      - name: Android Lint (minSdk 28 compatibility gate)
+      - name: Android Lint (minSdk 27 compatibility gate)
         run: |
           set -o pipefail
           chmod +x ./gradlew
-          # Lint's NewApi detector checks every call against minSdk 28, which is the
-          # mechanical answer to "does this work on Android 9": any API newer than 28
+          # Lint's NewApi detector checks every call against minSdk 27, which is the
+          # mechanical answer to "does this work on Android 8.1": any API newer than 27
           # reached without a guard fails here instead of on a user's phone.
           ./gradlew :app:lintDebug --no-daemon 2>&1 | tee /tmp/lint.log
 
@@ -103,7 +103,7 @@ jobs:
         if: always()
         run: |
           {
-            echo '## android lint (minSdk 28 gate)'
+            echo '## android lint (minSdk 27 gate)'
             echo '```'
             grep -E "(error:|Error:|BUILD|FAILURE|\* What went wrong)" /tmp/lint.log | head -n 80 || true
             echo '```'
@@ -138,7 +138,7 @@ jobs:
             echo "no lint report produced" > /tmp/lint-comment.md
           else
             {
-              echo '### android lint (minSdk 28 gate)'
+              echo '### android lint (minSdk 27 gate)'
               echo '```'
               python3 - <<'PYEOF'
           import re, html
@@ -239,7 +239,7 @@ jobs:
             fi
             echo
             echo '**v1 JAR signature — the check OEM installers actually make:**'
-            echo '(`apksigner verify` above does not evaluate v1 at minSdk 28; forcing'
+            echo '(`apksigner verify` above does not evaluate v1 at minSdk 27; forcing'
             echo 'min-sdk 23 makes it check, and a missing JAR signature fails here.)'
             if "$BT/apksigner" verify -v --min-sdk-version 23 "$APK" > /tmp/sig23.log 2>&1; then
               grep -E "Verified using v1" /tmp/sig23.log || true
@@ -254,23 +254,23 @@ jobs:
             unzip -Z1 "$APK" | grep -E '^META-INF/[^/]+\.(SF|RSA|DSA|EC)$' || echo '- (none)'
             echo
             # Correct mapping (source.android.com dex-format): 037=7.0, 038=8.0,
-            # 039=Android 9 (const-method-handle era, DexFormat.VERSION_FOR_API_28),
-            # 040=Android 10. minSdk 28 therefore EXPECTS dex.039 — an older hint
-            # here claimed 039 needs Android 10, which is wrong and nearly sent a
-            # real install failure down the wrong path. Anything above 039 is the
-            # actual Android 9 breaker.
-            echo '**dex format** (minSdk 28 allows 035/037/038/039 — 039 is Android 9 native; 040+ needs Android 10+):'
+            # 039=Android 9, 040=Android 10. minSdk 27 → D8 emits dex.038 (DexFormat:
+            # VERSION_FOR_API_26 = "038") — exactly what Android 8.1 reads. Anything
+            # above 038 breaks the floor this build serves. (An older audit hint
+            # claimed 039 needs Android 10 — wrong, and nearly misdiagnosed the
+            # ongoing install failure.)
+            echo '**dex format** (minSdk 27 allows 035/037/038 — D8 emits 038; 039+ needs Android 9):'
             DEX_BAD=0
             for e in $(unzip -Z1 "$APK" | grep -E '^classes[0-9]*\.dex$'); do
               MAGIC=$(unzip -p "$APK" "$e" | head -c 8 | tr -c '[:print:]' '.')
               printf -- '- %s: %s\n' "$e" "$MAGIC"
               case "$MAGIC" in
-                dex.035. | dex.037. | dex.038. | dex.039.) ;;
+                dex.035. | dex.037. | dex.038.) ;;
                 *) DEX_BAD=1 ;;
               esac
             done
             if [ "$DEX_BAD" -ne 0 ]; then
-              echo '- **UNSUPPORTED DEX VERSION for minSdk 28 — Android 9 (API 28) reads at most dex.039; a newer magic fails every Android 9 install with "Check the APK".**'
+              echo '- **UNSUPPORTED DEX VERSION for minSdk 27 — Android 8.1 (API 27) reads at most dex.038; a newer magic fails the install with "Check the APK".**'
               exit 1
             fi
             echo
@@ -309,12 +309,12 @@ jobs:
           gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
             --input /tmp/apk-audit.json > /dev/null || true
 
-      - name: Install on a real Android 9 (API 28) system image
+      - name: Install on a real Android 8.1 (API 27) system image
         uses: reactivecircus/android-emulator-runner@v2
         env:
           GH_TOKEN: ${{ github.token }}
         with:
-          api-level: 28
+          api-level: 27
           arch: x86_64
           disable-animations: true
           script: |
@@ -328,7 +328,7 @@ jobs:
             STATUS=0
             OUT=$(adb install -r "$APK" 2>&1) || STATUS=$?
             {
-              echo "### Android 9 (API 28) install gate"
+              echo "### Android 8.1 (API 27) install gate"
               echo
               echo "- booted API level: \`${SDK:-unknown}\`"
               echo "- apk bytes: $(stat -c%s "$APK")"
