@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.dp
 import com.openkaraoke.model.RoomState
+import com.openkaraoke.synth.LyricsTimeline
 import com.openkaraoke.ui.theme.StagePalette
 import kotlinx.coroutines.delay
 
@@ -73,7 +74,12 @@ fun LocalStageScreen(
     onVideoError: (String) -> Unit = {},
     onSongUnplayable: (String) -> Unit = {},
     squashForMirror: Boolean = false,
-    onToggleStatus: () -> Unit = {}
+    onToggleStatus: () -> Unit = {},
+    /** Lyrics for the current local song; the mirrored stage used to always pass
+     *  null here, so a host phone with no presentation display never saw them. */
+    lyrics: LyricsTimeline? = null,
+    /** Playback clock for the lyric wipe (updates ~10x per second). */
+    lyricsPositionMs: Long = 0L
 ) {
     // The pop starts hidden: the picture is the product. It appears on tap, and on
     // every action, then hides itself again.
@@ -109,7 +115,9 @@ fun LocalStageScreen(
                 videoError = videoError,
                 onVideoError = onVideoError,
                 onSongUnplayable = onSongUnplayable,
-                forceStatusVisible = !videoPlaying || roomState.showStatus
+                forceStatusVisible = !videoPlaying || roomState.showStatus,
+                lyrics = lyrics,
+                lyricsPositionMs = lyricsPositionMs
             )
         }
 

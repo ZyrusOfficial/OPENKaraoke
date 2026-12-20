@@ -220,7 +220,16 @@ fun LobbyScreen(
             if (linkProblem != null && linkProblem.severity != LinkDiagnostics.Severity.OK) {
                 ErrorState(
                     title = linkProblem.headline,
-                    body = linkProblem.advice.ifBlank { "Check the Wi-Fi on both phones, then try again." },
+                    // Keep the OS's own words visible under the verdict: "refused" and
+                    // "timed out" are two different causes, and hiding the detail made
+                    // them look identical to whoever was holding the phone.
+                    body = buildString {
+                        append(linkProblem.advice.ifBlank { "Check the Wi-Fi on both phones, then try again." })
+                        if (!connectionError.isNullOrBlank()) {
+                            append("\n\nDetails: ")
+                            append(connectionError)
+                        }
+                    },
                     retryLabel = if (mode == LobbyMode.Join) "Scan the QR instead" else "Try again",
                     onRetry = if (mode == LobbyMode.Join) {
                         { onScanQrJoin(displayName.trim().ifBlank { "Guest" }) }

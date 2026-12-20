@@ -16,7 +16,7 @@ import java.io.IOException
  * | prefix | payload | meaning |
  * | --- | --- | --- |
  * | `> 0` | UTF-8 JSON | control message |
- * | `< 0` | raw PCM16 mono | one microphone frame (length = `-prefix`) |
+ * | `< 0` | microphone frame (length = `-prefix`) | even payload = raw PCM16 mono, odd payload = ADPCM (`MicCodec`, v3+) |
  * | `0` | — | keep-alive / heartbeat |
  *
  * Negative lengths let 48 kHz microphone audio skip JSON entirely (no base64, no
@@ -35,8 +35,11 @@ object NetworkProtocol {
      * readable reason instead of accepting it and then failing every message it does not
      * understand — the "it connected but nothing works" state that is impossible to
      * debug at a party.
+     *
+     * v3: odd-length microphone payloads are ADPCM (`MicCodec`) and `Joined`
+     * carries the host's own version so a guest knows whether it may compress.
      */
-    const val PROTOCOL_VERSION = 2
+    const val PROTOCOL_VERSION = 3
 
     /** Oldest guest protocol the host still understands. */
     const val MIN_SUPPORTED_VERSION = 1

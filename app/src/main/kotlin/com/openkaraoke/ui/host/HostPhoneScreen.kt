@@ -55,6 +55,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.openkaraoke.model.RoomState
 import com.openkaraoke.model.Song
+import com.openkaraoke.synth.LyricsTimeline
 import com.openkaraoke.ui.components.EmptyState
 import com.openkaraoke.ui.components.Hairline
 import com.openkaraoke.ui.components.SectionLabel
@@ -86,6 +87,12 @@ import kotlin.math.roundToInt
 @Composable
 fun HostPhoneScreen(
     roomState: RoomState = RoomState(roomId = "DEMO"),
+    /**
+     * True when any phone in the room can still run a YouTube search — the room's
+     * shared quota inventory, not just this phone's keys. A keyless host with a
+     * keyed member must still see the YouTube section.
+     */
+    youtubeQuotaAvailable: Boolean = false,
     hasExternalTv: Boolean = false,
     tvOutputModeLabel: String = "",
     forceMirroredStage: Boolean = false,
@@ -110,6 +117,8 @@ fun HostPhoneScreen(
     isSearching: Boolean = false,
     searchError: String? = null,
     onSearchSongs: (String) -> Unit = {},
+    /** The explicit "Search on YouTube instead" backup for a search already run. */
+    onSearchYouTube: (String) -> Unit = {},
     onAddSong: (Song) -> Unit = {},
     /** Songs currently queued; shown so a full queue is visible before tapping Add. */
     queueCount: Int = -1,
@@ -123,6 +132,9 @@ fun HostPhoneScreen(
     onMoveSongUp: (Int) -> Unit = {},
     onVideoEnded: () -> Unit = {},
     onLeaveRoom: () -> Unit = {},
+    /** Lyrics for the TV preview dialog — same stage, same wipe, as the real TV. */
+    lyrics: LyricsTimeline? = null,
+    lyricsPositionMs: Long = 0L,
 ) {
     val hostIp = roomState.hostIp.ifBlank { "0.0.0.0" }
     val hostAddress = "$hostIp:${roomState.hostPort}"
@@ -345,8 +357,9 @@ fun HostPhoneScreen(
                         results = searchResults,
                         isSearching = isSearching,
                         errorMessage = searchError,
-                        hasYouTubeApiKey = roomState.hasYouTubeApiKey,
+                        hasYouTubeApiKey = roomState.hasYouTubeApiKey || youtubeQuotaAvailable,
                         onSearch = onSearchSongs,
+                        onSearchYouTube = onSearchYouTube,
                         onAddSong = onAddSong,
                         queueCount = queueCount
                     )
@@ -365,7 +378,9 @@ fun HostPhoneScreen(
                     roomState = roomState,
                     showQr = roomState.qrVisible,
                     enablePlayer = !hasExternalTv,
-                    onVideoEnded = onVideoEnded
+                    onVideoEnded = onVideoEnded,
+                    lyrics = lyrics,
+                    lyricsPositionMs = lyricsPositionMs
                 )
                 IconButton(
                     onClick = { showTvPreview = false },

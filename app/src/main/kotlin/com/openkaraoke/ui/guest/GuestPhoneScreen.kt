@@ -46,6 +46,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -67,9 +68,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.openkaraoke.audio.MicGain
 import com.openkaraoke.model.QueueItem
 import com.openkaraoke.model.RoomState
 import com.openkaraoke.model.Song
+import com.openkaraoke.room.RoomManager
 import com.openkaraoke.ui.components.DetailRow
 import com.openkaraoke.ui.components.Hairline
 import com.openkaraoke.ui.components.QrBadge
@@ -123,6 +126,9 @@ fun GuestPhoneScreen(
     micSampleRate: Int = 0,
     micNeedsHeadphones: Boolean = false,
     guestMicMuted: Boolean = false,
+    /** Mic boost sent with each frame: 1 = unity, up to [MicGain.MAX_GAIN]. */
+    micGain: Float = 1f,
+    onMicGainChange: (Float) -> Unit = {},
     isReconnecting: Boolean = false,
     reconnectAttempt: Int = 0,
     linkRttMs: Long = 0,
@@ -135,10 +141,20 @@ fun GuestPhoneScreen(
     /** Master preference: spend this phone's own keys instead of the host's. */
     masterUsesOwnKeys: Boolean = false,
     onToggleMasterUsesOwnKeys: (Boolean) -> Unit = {},
+    /**
+     * True when any phone in the room (host included) can still run a YouTube
+     * search — from the room's shared quota inventory. Keeps the YouTube section
+     * offered even when the host itself has no keys.
+     */
+    youtubeQuotaAvailable: Boolean = false,
     /** Master-only: remove a guest from the room. */
     onKickGuest: (guestId: String, name: String) -> Unit = { _, _ -> },
+    /** Post a one-liner to the TV stage (shown ~8 seconds, then cleared). */
+    onSendMessage: (String) -> Unit = {},
     onRequestNext: () -> Unit = {},
     onSearchSongs: (String) -> Unit = {},
+    /** The explicit "Search on YouTube instead" backup for a search already run. */
+    onSearchYouTube: (String) -> Unit = {},
     onAddSong: (Song) -> Unit = {},
     /** Songs currently queued; shown so a full queue is visible before tapping Add. */
     queueCount: Int = -1,
@@ -224,8 +240,10 @@ fun GuestPhoneScreen(
                             // A master borrows the host's keys, so *the host's* key state
                             // is what matters; a guest with no master control and no key
                             // can still paste a link.
-                            hasYouTubeApiKey = roomState.hasYouTubeApiKey || masterUsesOwnKeys,
+                            hasYouTubeApiKey = roomState.hasYouTubeApiKey ||
+                                masterUsesOwnKeys || youtubeQuotaAvailable,
                             onSearch = onSearchSongs,
+                            onSearchYouTube = onSearchYouTube,
                             onAddSong = onAddSong,
                             helperNote = searchRouteNote,
                             queueCount = queueCount,
@@ -242,6 +260,8 @@ fun GuestPhoneScreen(
                             sampleRate = micSampleRate,
                             needsHeadphones = micNeedsHeadphones,
                             hostMuted = guestMicMuted,
+                            micGain = micGain,
+                            onMicGainChange = onMicGainChange,
                             onToggleMic = onToggleMic
                         )
 
@@ -260,6 +280,7 @@ fun GuestPhoneScreen(
                             onVolumeChanged = onVolumeChanged,
                             onOpenMasterControl = onOpenMasterControl,
                             onKickGuest = onKickGuest,
+                            onSendMessage = onSendMessage,
                             onLeaveRoom = onLeaveRoom
                         )
                     }
@@ -451,6 +472,8 @@ private fun MicTab(
     sampleRate: Int,
     needsHeadphones: Boolean,
     hostMuted: Boolean,
+    micGain: Float,
+    onMicGainChange: (Float) -> Unit,
     onToggleMic: () -> Unit,
 ) {
     val animatedLevel by animateFloatAsState(
@@ -577,6 +600,36 @@ private fun MicTab(
             }
         }
 
+        // Guest-side volume: AudioRecord has no gain API on any Android version,
+        // so the boost scales PCM before it leaves this phone (see MicGain). The
+        // input-level meter above stays raw — it reports the mic, not the boost.
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                SectionLabel("Mic volume")
+                Text(
+                    text = "${(micGain * 10).roundToInt() / 10f}\u00d7",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(Space.xs))
+            Slider(
+                value = micGain,
+                onValueChange = onMicGainChange,
+                valueRange = MicGain.MIN_GAIN..MicGain.MAX_GAIN,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                text = "Scales your voice before it leaves this phone. Raise it if the " +
+                    "room hears you too softly.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
         // Honest readout of the negotiated capture. "Echo cancellation: off" explains a
         // howl far better than silence does.
         Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
@@ -637,6 +690,7 @@ private fun RoomTab(
     onVolumeChanged: (Float) -> Unit,
     onOpenMasterControl: () -> Unit,
     onKickGuest: (guestId: String, name: String) -> Unit,
+    onSendMessage: (String) -> Unit,
     onLeaveRoom: () -> Unit,
 ) {
     /*
@@ -668,6 +722,10 @@ private fun RoomTab(
                 onVolumeChanged = onVolumeChanged,
                 onOpenMasterControl = onOpenMasterControl
             )
+        }
+
+        item(key = "stage-message") {
+            StageMessageComposer(onSend = onSendMessage)
         }
 
         item(key = "members-label") {
@@ -721,6 +779,39 @@ private fun RoomTab(
                 guestName = guestName,
                 onLeaveRoom = onLeaveRoom
             )
+        }
+    }
+}
+
+/**
+ * Type a line for the TV: "Happy birthday!" lands on the stage for ~8 seconds
+ * (KARA-OKAY's message-to-the-screen, same phone-to-stage model).
+ */
+@Composable
+private fun StageMessageComposer(onSend: (String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.sm)
+    ) {
+        OutlinedTextField(
+            value = text,
+            onValueChange = { if (it.length <= RoomManager.STAGE_MESSAGE_MAX_CHARS) text = it },
+            placeholder = { Text("Message for the screen") },
+            singleLine = true,
+            modifier = Modifier.weight(1f)
+        )
+        Button(
+            onClick = {
+                val message = text.trim()
+                if (message.isNotEmpty()) {
+                    onSend(message)
+                    text = ""
+                }
+            },
+            enabled = text.isNotBlank()
+        ) {
+            Text("Send")
         }
     }
 }

@@ -62,12 +62,40 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Android Lint (minSdk 28 compatibility gate)
+      # The commit-comment excerpt only names the failed tests; the actual
+      # expected/actual values live in the JUnit XML, which the sandbox can
+      # read back through check-run annotations. Emit them on failure.
+      - name: Surface unit test failure messages
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+          found = 0
+          for f in sorted(glob.glob('app/build/test-results/testDebugUnitTest/*.xml')):
+              try:
+                  root = ET.parse(f).getroot()
+              except Exception:
+                  continue
+              for tc in root.iter('testcase'):
+                  for tag in ('failure', 'error'):
+                      for el in tc.iter(tag):
+                          found += 1
+                          msg = (el.get('message') or (el.text or '') or '').strip()
+                          msg = ' // '.join(msg.splitlines())[:700]
+                          cls = (tc.get('classname') or '').split('.')[-1]
+                          name = tc.get('name')
+                          print(f"::error title=Test failed::{cls}.{name}: {msg}")
+          if found == 0:
+              print('::warning::test task failed but no JUnit XML failure elements were found')
+          PY
+
+      - name: Android Lint (minSdk 27 compatibility gate)
         run: |
           set -o pipefail
           chmod +x ./gradlew
-          # Lint's NewApi detector checks every call against minSdk 28, which is the
-          # mechanical answer to "does this work on Android 9": any API newer than 28
+          # Lint's NewApi detector checks every call against minSdk 27, which is the
+          # mechanical answer to "does this work on Android 8.1": any API newer than 27
           # reached without a guard fails here instead of on a user's phone.
           ./gradlew :app:lintDebug --no-daemon 2>&1 | tee /tmp/lint.log
 
@@ -75,7 +103,7 @@ jobs:
         if: always()
         run: |
           {
-            echo '## android lint (minSdk 28 gate)'
+            echo '## android lint (minSdk 27 gate)'
             echo '```'
             grep -E "(error:|Error:|BUILD|FAILURE|\* What went wrong)" /tmp/lint.log | head -n 80 || true
             echo '```'
@@ -110,7 +138,7 @@ jobs:
             echo "no lint report produced" > /tmp/lint-comment.md
           else
             {
-              echo '### android lint (minSdk 28 gate)'
+              echo '### android lint (minSdk 27 gate)'
               echo '```'
               python3 - <<'PYEOF'
           import re, html
@@ -149,6 +177,21 @@ jobs:
             app/build/reports/lint-results-debug.xml
           if-no-files-found: ignore
           retention-days: 7
+
+      # The soundfont is fixed (GeneralUser GS, hash-pinned) and "doesn't
+      # change much", so it ships inside the APK for offline first launch.
+      # CI downloads it from the catalog release and refuses to build when
+      # the hash does not match the canonical file.
+      - name: Bundle the GeneralUser GS soundfont
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/assets
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
+            -o app/src/main/assets/basic.ksf \
+            https://github.com/ZyrusOfficial/OPENKaraoke/releases/download/catalog/basic.ksf
+          echo "9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe  app/src/main/assets/basic.ksf" \
+            | sha256sum -c -
+          echo "::notice title=soundfont-bundled::assets/basic.ksf $(stat -c%s app/src/main/assets/basic.ksf) bytes, sha256 verified"
 
       - name: Build debug APK
         run: |
@@ -196,7 +239,7 @@ jobs:
             fi
             echo
             echo '**v1 JAR signature — the check OEM installers actually make:**'
-            echo '(`apksigner verify` above does not evaluate v1 at minSdk 28; forcing'
+            echo '(`apksigner verify` above does not evaluate v1 at minSdk 27; forcing'
             echo 'min-sdk 23 makes it check, and a missing JAR signature fails here.)'
             if "$BT/apksigner" verify -v --min-sdk-version 23 "$APK" > /tmp/sig23.log 2>&1; then
               grep -E "Verified using v1" /tmp/sig23.log || true
@@ -210,10 +253,40 @@ jobs:
             echo '**signature files in the APK (ground truth for v1):**'
             unzip -Z1 "$APK" | grep -E '^META-INF/[^/]+\.(SF|RSA|DSA|EC)$' || echo '- (none)'
             echo
-            echo '**dex format** (035 = Android 5+; 039+ needs Android 10+):'
+            # Correct mapping (source.android.com dex-format): 037=7.0, 038=8.0,
+            # 039=Android 9, 040=Android 10. minSdk 27 → D8 emits dex.038 (DexFormat:
+            # VERSION_FOR_API_26 = "038") — exactly what Android 8.1 reads. Anything
+            # above 038 breaks the floor this build serves. (An older audit hint
+            # claimed 039 needs Android 10 — wrong, and nearly misdiagnosed the
+            # ongoing install failure.)
+            echo '**dex format** (minSdk 27 allows 035/037/038 — D8 emits 038; 039+ needs Android 9):'
+            DEX_BAD=0
             for e in $(unzip -Z1 "$APK" | grep -E '^classes[0-9]*\.dex$'); do
-              printf -- '- %s: %s\n' "$e" "$(unzip -p "$APK" "$e" | head -c 8 | tr -c '[:print:]' '.')"
+              MAGIC=$(unzip -p "$APK" "$e" | head -c 8 | tr -c '[:print:]' '.')
+              printf -- '- %s: %s\n' "$e" "$MAGIC"
+              case "$MAGIC" in
+                dex.035. | dex.037. | dex.038.) ;;
+                *) DEX_BAD=1 ;;
+              esac
             done
+            if [ "$DEX_BAD" -ne 0 ]; then
+              echo '- **UNSUPPORTED DEX VERSION for minSdk 27 — Android 8.1 (API 27) reads at most dex.038; a newer magic fails the install with "Check the APK".**'
+              exit 1
+            fi
+            echo
+            echo '**bundled soundfont** (first launch must work offline):'
+            if unzip -Z1 "$APK" | grep -qx 'assets/basic.ksf'; then
+              SF_SIZE=$(unzip -l "$APK" | awk '/assets\/basic\.ksf/ {print $1; exit}')
+              if [ "$SF_SIZE" = "32319396" ]; then
+                echo "- assets/basic.ksf: $SF_SIZE bytes ✓ (GeneralUser GS 2.0.3)"
+              else
+                echo "- assets/basic.ksf: $SF_SIZE bytes — expected 32319396 (canonical GeneralUser GS size)"
+                exit 1
+              fi
+            else
+              echo '- **assets/basic.ksf MISSING from the APK** — the bundle step did not run or the asset was stripped'
+              exit 1
+            fi
             echo
             echo '**badging:**'
             "$BT/aapt2" dump badging "$APK" | grep -E "^(package|sdkVersion|targetSdkVersion|application:)" || true
@@ -235,6 +308,62 @@ jobs:
           jq -Rs '{body: .}' /tmp/apk-audit.md > /tmp/apk-audit.json
           gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
             --input /tmp/apk-audit.json > /dev/null || true
+
+      - name: KVM preflight for the install gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Two emulator attempts died before the script ran (no gate comment),
+          # i.e. at boot. Record the virtualization state where it can be read.
+          {
+            echo "### install-gate preflight"
+            echo
+            echo "- /dev/kvm: \`$(ls -l /dev/kvm 2>&1)\`"
+            echo "- vmx/svm flags: \`$(egrep -c '(vmx|svm)' /proc/cpuinfo 2>/dev/null || echo 0)\`"
+            echo "- runner: \`$(uname -sr)\`"
+          } > /tmp/preflight.md
+          cat /tmp/preflight.md
+          jq -Rs '{body: .}' /tmp/preflight.md > /tmp/preflight.json
+          gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
+            --input /tmp/preflight.json > /dev/null 2>&1 || true
+
+      # Non-blocking while the runner's boot is unproven: the audit above remains
+      # the release gate, and this still posts its result (or the preflight) as a
+      # commit comment. Tighten back to blocking once boot reliability is known.
+      - name: Install on a real Android 8.1 (API 27) system image
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          api-level: 27
+          arch: x86_64
+          disable-animations: true
+          script: |
+            # Step logs are not retrievable through this sandbox's network, so the
+            # result is mirrored to a commit comment — including when it fails.
+            # No comment at all means the emulator never booted (infra), not that
+            # the APK was rejected.
+            set -uo pipefail
+            APK=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
+            SDK=$(adb shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r' || true)
+            STATUS=0
+            OUT=$(adb install -r "$APK" 2>&1) || STATUS=$?
+            {
+              echo "### Android 8.1 (API 27) install gate"
+              echo
+              echo "- booted API level: \`${SDK:-unknown}\`"
+              echo "- apk bytes: $(stat -c%s "$APK")"
+              echo "- adb install exit: $STATUS"
+              echo '```'
+              echo "$OUT"
+              echo '```'
+            } > /tmp/install-report.md
+            cat /tmp/install-report.md
+            jq -Rs '{body: .}' /tmp/install-report.md > /tmp/install-comment.json
+            gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
+              --input /tmp/install-comment.json > /dev/null 2>&1 || true
+            exit $STATUS
 
       - name: Publish build log to job summary
         if: always()
@@ -298,6 +427,7 @@ jobs:
           PACKAGE=$("$BT/aapt2" dump badging "$APK" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
           VERSION=$("$BT/aapt2" dump badging "$APK" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
           SIZE=$(stat -c%s "$APK")
+          SHA=$(sha256sum "$APK" | cut -d' ' -f1)
           {
             echo "Automatically built debug APK from ${GITHUB_SHA}."
             echo ""
@@ -305,7 +435,9 @@ jobs:
             echo "package:    $PACKAGE"
             echo "versionCode: $VERSION"
             echo "bytes:      $SIZE"
+            echo "sha256:     $SHA"
             echo '```'
+            echo "After downloading, the file must be named \`app-debug.apk\` and be exactly ${SIZE} bytes — a shorter file is a truncated download and will fail on the phone with \"Failed to install app. Check the APK.\" (Actions artifacts download as a .zip: extract it first, or use this release file directly.)"
           } > /tmp/release-notes.md
           gh release edit "$TAG" --notes-file /tmp/release-notes.md
           gh release upload "$TAG" "$APK#app-debug.apk" --clobber

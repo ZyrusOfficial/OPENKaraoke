@@ -25,11 +25,13 @@ import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,6 +41,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.openkaraoke.catalog.LocalSongRef
 import com.openkaraoke.model.Song
 import com.openkaraoke.room.RoomManager
 import com.openkaraoke.ui.theme.Space
@@ -67,6 +70,8 @@ fun SongSearchPanel(
     errorMessage: String?,
     hasYouTubeApiKey: Boolean,
     onSearch: (String) -> Unit,
+    /** Runs the explicit YouTube backup for [query]; hidden when the caller omits it. */
+    onSearchYouTube: (String) -> Unit = {},
     onAddSong: (Song) -> Unit,
     /** Where the search runs ("with the host's keys", "with this phone's keys"), or blank. */
     helperNote: String = "",
@@ -78,15 +83,22 @@ fun SongSearchPanel(
     val keyboard = LocalSoftwareKeyboardController.current
     val recentlyAddedIds = remember { mutableStateListOf<String>() }
 
+    // The YouTube backup button only appears once a search has actually run for the
+    // query on screen — never while the user is still typing.
+    val searchedQuery = remember { mutableStateOf<String?>(null) }
+
+    // One merged list in (the host splices the catalog in front of YouTube), two
+    // audiences out: local: rows are the catalog section, everything else is
+    // YouTube - which always sits at the bottom.
+    val localResults = results.filter { it.videoId.startsWith(LocalSongRef.PREFIX) }
+    val youtubeResults = results.filterNot { it.videoId.startsWith(LocalSongRef.PREFIX) }
+
     Column(modifier = modifier.fillMaxSize()) {
         OutlinedTextField(
             value = query,
             onValueChange = onQueryChange,
             placeholder = {
-                Text(
-                    if (hasYouTubeApiKey) "Song title, artist, or a YouTube link"
-                    else "Paste a YouTube link or video ID"
-                )
+                Text("Song title, artist, or a YouTube link")
             },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             trailingIcon = {
@@ -104,7 +116,10 @@ fun SongSearchPanel(
             keyboardActions = KeyboardActions(
                 onSearch = {
                     keyboard?.hide()
-                    if (query.isNotBlank()) onSearch(query)
+                    if (query.isNotBlank()) {
+                        searchedQuery.value = query
+                        onSearch(query)
+                    }
                 }
             ),
             modifier = Modifier.fillMaxWidth()
@@ -117,12 +132,31 @@ fun SongSearchPanel(
                 label = if (isSearching) "Searching…" else "Search",
                 onClick = {
                     keyboard?.hide()
+                    searchedQuery.value = query
                     onSearch(query)
                 },
                 enabled = query.isNotBlank(),
                 loading = isSearching,
                 modifier = Modifier.weight(1f)
             )
+        }
+
+        // The explicit YouTube backup: appears only after a search has run for the
+        // query on screen. Keyless rooms still see it — tapping it says plainly that
+        // no key is configured, which is the honest answer for a catalog-only setup.
+        if (!isSearching && query.isNotBlank() && searchedQuery.value == query) {
+            Spacer(Modifier.height(Space.xs))
+            OutlinedButton(
+                onClick = {
+                    keyboard?.hide()
+                    searchedQuery.value = query
+                    onSearchYouTube(query)
+                },
+                enabled = !isSearching,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Search on YouTube instead")
+            }
         }
 
         if (helperNote.isNotBlank()) {
@@ -151,8 +185,8 @@ fun SongSearchPanel(
         if (!hasYouTubeApiKey) {
             Spacer(Modifier.height(Space.sm))
             Text(
-                text = "No YouTube key set, so search is off. Pasting a link still works, and " +
-                    "the sample tracks below play. Add a key in Settings.",
+                text = "No YouTube key set, so the YouTube backup is off. Catalog search, " +
+                    "browsing, and pasted links still work. Add a key in Settings.",
                 style = MaterialTheme.typography.bodySmall,
                 color = StagePalette.Amber
             )
@@ -188,8 +222,8 @@ fun SongSearchPanel(
 
             results.isEmpty() && errorMessage.isNullOrBlank() -> EmptyState(
                 title = "Nothing matched \"$query\"",
-                body = "Try the song title without the artist, add \"karaoke\", or paste the " +
-                    "YouTube link directly.",
+                body = "Nothing in the room's catalog matched. Try the title without the " +
+                    "artist, add \"karaoke\", or tap Search on YouTube instead.",
                 actionLabel = "Search the sample tracks",
                 onAction = { onQueryChange("") },
                 icon = {
@@ -202,17 +236,69 @@ fun SongSearchPanel(
                 }
             )
 
-            else -> {
-                SectionLabel("${results.size} result${if (results.size == 1) "" else "s"}")
-                Spacer(Modifier.height(Space.sm))
-                SongList(
-                    songs = results,
-                    addedIds = recentlyAddedIds,
-                    onAdd = { song ->
-                        if (!recentlyAddedIds.contains(song.videoId)) recentlyAddedIds.add(song.videoId)
-                        onAddSong(song)
+            else -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(Space.xs),
+                contentPadding = PaddingValues(bottom = Space.xl)
+            ) {
+                if (localResults.isEmpty()) {
+                    item(key = "no-local") {
+                        Text(
+                            text = "No match in your catalog",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = Space.xs)
+                        )
                     }
-                )
+                } else {
+                    item(key = "local-header") {
+                        Column {
+                            SectionLabel("In your catalog (${localResults.size})")
+                            Spacer(Modifier.height(Space.sm))
+                        }
+                    }
+                    items(localResults, key = { it.videoId }) { song ->
+                        SongRow(
+                            song = song,
+                            added = recentlyAddedIds.contains(song.videoId),
+                            onAdd = {
+                                if (!recentlyAddedIds.contains(song.videoId)) {
+                                    recentlyAddedIds.add(song.videoId)
+                                }
+                                onAddSong(song)
+                            }
+                        )
+                    }
+                }
+
+                if (youtubeResults.isNotEmpty()) {
+                    item(key = "yt-header") {
+                        Column {
+                            Spacer(Modifier.height(Space.md))
+                            SectionLabel(
+                                if (localResults.isNotEmpty()) {
+                                    "YouTube (${youtubeResults.size})"
+                                } else {
+                                    "${youtubeResults.size} result" +
+                                        if (youtubeResults.size == 1) "" else "s"
+                                }
+                            )
+                            Spacer(Modifier.height(Space.sm))
+                        }
+                    }
+                    items(youtubeResults, key = { "yt:${it.videoId}" }) { song ->
+                        SongRow(
+                            song = song,
+                            added = recentlyAddedIds.contains(song.videoId),
+                            onAdd = {
+                                if (!recentlyAddedIds.contains(song.videoId)) {
+                                    recentlyAddedIds.add(song.videoId)
+                                }
+                                onAddSong(song)
+                            }
+                        )
+                    }
+                }
             }
         }
     }

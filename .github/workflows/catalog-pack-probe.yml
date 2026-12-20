@@ -20,7 +20,7 @@ on:
         default: https://github.com/PrinceSanguan/KARA-OKAY/releases/download/usb-v1.0.0/Kara-okay-USB-1.0.0.zip
         type: string
       mode:
-        description: "pack = probe zip containers; app = decompile an APK; verify = re-download the catalog release and validate every song"
+        description: "pack = probe zip containers; app = decompile an APK; verify = validate every song in the catalog release; reindex = rebuild index assets from layout; usb-info = dump soundfont/kdb magic from USB packs; assets = publish sounds/*.ksf + lyrics/lyrics.kdb to the catalog release; lyricprobe = scan catalog MIDI members for lyric events + dump lyrics.kdb schema; font = hash-verify + structurally validate + republish the canonical GeneralUser GS soundfont"
         required: false
         default: pack
         type: choice
@@ -28,9 +28,14 @@ on:
           - pack
           - app
           - verify
+          - reindex
+          - usb-info
+          - assets
+          - lyricprobe
+          - font
 
 permissions:
-  contents: read
+  contents: write # reindex uploads index assets; other modes only read
 
 jobs:
   probe:
@@ -41,7 +46,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Download and probe packs
-        if: ${{ inputs.mode != 'app' && inputs.mode != 'verify' }}
+        if: ${{ inputs.mode == 'pack' }}
         env:
           IMPORT_URL: ${{ inputs.url }}
         run: |
@@ -60,6 +65,79 @@ jobs:
           PY
           cat /tmp/notices.txt
           echo "::notice::probe complete ($(wc -c < /tmp/probe.json) bytes)"
+
+      - name: Inspect soundfont assets in USB packs
+        if: ${{ inputs.mode == 'usb-info' }}
+        env:
+          IMPORT_URL: ${{ inputs.url }}
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/import.zip "$IMPORT_URL"
+          ls -lh /tmp/import.zip
+          python3 -m pip install --quiet cryptography
+          python3 - <<'PYD' > /tmp/usbinfo.json 2> /tmp/usbinfo.err || true
+          import sys, json, zipfile, traceback
+          from collections import Counter
+          sys.path.insert(0, '.github/scripts')
+          from kara_usb import decrypt_file, kpak_entries
+          try:
+              z = zipfile.ZipFile('/tmp/import.zip')
+              names = z.namelist()
+              by_base = {n.rsplit('/', 1)[-1]: n for n in names}
+              def zpath(key):
+                  if key in names: return key
+                  b = key.rsplit('/', 1)[-1]
+                  if b in by_base: return by_base[b]
+                  c = [n for n in names if n.endswith('/' + key)]
+                  if not c: raise KeyError(key)
+                  return c[0]
+              man = json.loads(decrypt_file(z.read(zpath('index.kdat'))))
+              WATCH = ('.ksf', '.sf2', '.sf3', '.kdb', '.sbk', '.dls')
+              exts = Counter()
+              items = []
+              assets = []
+              for it in man['items']:
+                  try:
+                      plain = decrypt_file(z.read(zpath(it['key'])))
+                      entries = kpak_entries(plain)
+                  except Exception as ex:
+                      items.append({'kind': it.get('kind'), 'key': it.get('key'), 'error': str(ex)[:140]})
+                      continue
+                  mid = 0
+                  for path, data in entries:
+                      low = path.lower()
+                      ext = low.rsplit('.', 1)[-1] if '.' in low else 'noext'
+                      exts[ext] += 1
+                      if low.endswith('.mid'):
+                          mid += 1
+                      if low.endswith(WATCH) and len(assets) < 40:
+                          head = data[:16]
+                          assets.append({
+                              'path': path, 'size': len(data),
+                              'hex': head.hex(),
+                              'ascii': ''.join(chr(c) if 32 <= c < 127 else '.' for c in head),
+                              'riff_sfbk': data[:4] == b'RIFF' and data[8:12] == b'sfbk',
+                              'riff': data[:4] == b'RIFF',
+                          })
+                  items.append({'kind': it.get('kind'), 'key': it.get('key'), 'entries': len(entries), 'mid': mid})
+              print(json.dumps({'manifestItems': len(man['items']), 'items': items,
+                                'exts': dict(exts.most_common(24)), 'assets': assets}, ensure_ascii=False))
+          except Exception:
+              print(json.dumps({'fatal': traceback.format_exc()[-800:]}))
+          PYD
+          if [ ! -s /tmp/usbinfo.json ]; then
+            echo "::error::usb-info produced no output: $(head -c 400 /tmp/usbinfo.err 2>/dev/null)"
+            exit 1
+          fi
+          python3 - <<'PY' > /tmp/notices.txt
+          import pathlib
+          data = pathlib.Path('/tmp/usbinfo.json').read_text(errors='replace').replace('\n', ' ')
+          step = 1400
+          for i in range(0, len(data), step):
+              print(f"::notice::usb-info part {i // step}: {data[i:i + step]}")
+          PY
+          cat /tmp/notices.txt
+          echo "::notice::usb-info complete ($(wc -c < /tmp/usbinfo.json) bytes)"
 
       - name: Download and probe app
         if: ${{ inputs.mode == 'app' }}
@@ -194,6 +272,19 @@ jobs:
           cat /tmp/notices.txt
           echo "::notice::app probe complete ($(wc -c < /tmp/report.txt) bytes raw)"
 
+      - name: Rebuild index assets from layout (reindex)
+        if: ${{ inputs.mode == 'reindex' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/build_catalog_index.py
+          for f in index.json index.json.gz index.meta.json; do
+            if [ ! -f "$f" ]; then echo "::error::missing $f"; exit 1; fi
+            gh release upload catalog "$f" --clobber
+          done
+          echo "::notice::reindex published: $(cat index.meta.json)"
+
       - name: Verify catalog release
         if: ${{ inputs.mode == 'verify' }}
         env:
@@ -203,7 +294,7 @@ jobs:
           mkdir -p /tmp/bundles /tmp/meta
           echo "::notice::verify: downloading meta assets"
           gh release download catalog -R "$GITHUB_REPOSITORY" \
-            -p 'index.json' -p 'catalog-layout.json' -p 'songlist.txt' -p 'kara-index.json' -D /tmp/meta \
+            -p 'index.json' -p 'index.json.gz' -p 'index.meta.json' -p 'catalog-layout.json' -p 'songlist.txt' -p 'kara-index.json' -D /tmp/meta \
             2>&1 || { echo "::error::meta download failed"; exit 1; }
           echo "::notice::verify: downloading bundles"
           gh release download catalog -R "$GITHUB_REPOSITORY" -p '*.zip' -D /tmp/bundles \
@@ -216,12 +307,15 @@ jobs:
           {
             cat /tmp/summary.txt
             python3 - <<'PYD' 2>&1
-          import json, os, zipfile, traceback
+          import json, os, zipfile, gzip, hashlib, traceback
           def out(lines):
               print(chr(10).join(lines))
           try:
               layout = json.load(open('/tmp/meta/catalog-layout.json'))
-              index = json.load(open('/tmp/meta/index.json'))
+              idx_raw = open('/tmp/meta/index.json', 'rb').read()
+              idx = json.loads(idx_raw.decode('utf-8'))
+              gz_bytes = open('/tmp/meta/index.json.gz', 'rb').read()
+              meta = json.load(open('/tmp/meta/index.meta.json'))
               songlines = open('/tmp/meta/songlist.txt', encoding='utf-8').read().splitlines()
           except Exception as e:
               out(['VERIFY RESULT: FAIL', 'meta load error: %s' % e])
@@ -232,6 +326,14 @@ jobs:
           members = layout.get('members', {})
           bundles = layout.get('bundles', [])
           mode = layout.get('mode')
+          # slim v1: {v,m,importedAt,b:[url,...],s:[[title,artist,bIdx,size,ext],...]}
+          rows = idx.get('s') if isinstance(idx, dict) and isinstance(idx.get('s'), list) else []
+          btable = idx.get('b') if isinstance(idx, dict) and isinstance(idx.get('b'), list) else []
+          slim_mode = idx.get('m') if isinstance(idx, dict) else None
+
+          def member_of(title, artist, ext):
+              # exact inverse of parse_name/kpak_flat: "Artist - Title.ext"
+              return ('%s - %s.%s' % (artist, title, ext)) if artist else ('%s.%s' % (title, ext))
 
           def midi_struct_ok(b):
               if len(b) < 14 or b[:4] != b'MThd':
@@ -274,11 +376,33 @@ jobs:
               bundle_err = []
               idx_members = set()
               idx_bad_files = 0
-
-              for e in index:
-                  idx_members.add(e.get('member'))
-                  if e.get('file', '').rsplit('/', 1)[-1] not in want_zips:
+              row_shape_bad = 0
+              format_ok = (isinstance(idx, dict) and idx.get('v') == 1
+                           and slim_mode in ('bundled', 'flat')
+                           and isinstance(idx.get('s'), list) and isinstance(idx.get('b'), list))
+              for r in rows:
+                  if not (isinstance(r, list) and len(r) == 5):
+                      row_shape_bad += 1
+                      continue
+                  title, artist, bidx, _size, ext = r
+                  if not (isinstance(bidx, int) and 0 <= bidx < len(btable)):
                       idx_bad_files += 1
+                      continue
+                  if btable[bidx].rsplit('/', 1)[-1] not in want_zips:
+                      idx_bad_files += 1
+                  idx_members.add(member_of(title, artist, ext))
+              gz_roundtrip = False
+              gz_sha_ok = False
+              meta_ok = False
+              try:
+                  gz_roundtrip = gzip.decompress(gz_bytes) == idx_raw
+              except Exception:
+                  gz_roundtrip = False
+              ig = meta.get('indexGz') or {}
+              gz_sha_ok = (ig.get('sha256') == hashlib.sha256(gz_bytes).hexdigest()
+                           and ig.get('bytes') == len(gz_bytes))
+              meta_ok = (meta.get('songs') == len(rows) and slim_mode == mode
+                         and meta.get('bundles') == len(btable))
 
               sample_every = 100
               i = 0
@@ -337,13 +461,16 @@ jobs:
 
               sl_names = {ln.split(' | ', 1)[-1] for ln in songlines}
               checks = [
-                  ('mode==bundled', mode == 'bundled'),
+                  ('mode==bundled', mode == 'bundled' and slim_mode == 'bundled'),
+                  ('index v1 slim shape', format_ok and row_shape_bad == 0),
+                  ('index.json.gz == gzip(index.json)', gz_roundtrip),
+                  ('index meta sha256 + counts match', gz_sha_ok and meta_ok),
                   ('layout members == zip union', seen == set(members)),
-                  ('index members == layout members', idx_members == set(members)),
+                  ('index members == layout members (reconstructed)', idx_members == set(members)),
                   ('songlist names == layout members', sl_names == set(members)),
-                  ('member count == index count == %d' % len(members),
-                   total_members == len(members) == len(index)),
-                  ('all index file URLs point at real bundles', idx_bad_files == 0),
+                  ('member count == index rows == %d' % len(members),
+                   total_members == len(members) == len(rows)),
+                  ('all index URLs point at real bundles', idx_bad_files == 0),
                   ('no zero-byte members', not zero),
                   ('all sizes match layout', not size_bad),
                   ('all MIDI/mp4 magic valid (mid=%d)' % mid_ok, not mid_bad),
@@ -353,8 +480,8 @@ jobs:
               ]
               passed = all(ok for _, ok in checks)
               lines.append('VERIFY RESULT: ' + ('PASS' if passed else 'FAIL'))
-              lines.append('bundles=%d members=%d member_bytes=%d index=%d songlist=%d' % (
-                  len(bundles), total_members, total_bytes, len(index), len(songlines)))
+              lines.append('bundles=%d members=%d member_bytes=%d rows=%d songlist=%d gz=%dB' % (
+                  len(bundles), total_members, total_bytes, len(rows), len(songlines), len(gz_bytes)))
               for name, ok in checks:
                   lines.append('%s %s' % ('OK  ' if ok else 'FAIL', name))
               for label, lst in (('BUNDLE', bundle_err), ('MAGIC', mid_bad), ('STRUCT', struct_bad),
@@ -379,3 +506,148 @@ jobs:
           PY
           cat /tmp/notices.txt
           grep -q 'VERIFY RESULT: PASS' /tmp/report.txt
+
+      - name: Publish soundfont and lyrics assets (assets)
+        if: ${{ inputs.mode == 'assets' }}
+        env:
+          IMPORT_URL: ${{ inputs.url }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "::notice::ckpt: download USB bundle"
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 60 -o /tmp/import.zip "$IMPORT_URL"
+          ls -lh /tmp/import.zip
+          python3 - <<'PYD'
+          import zipfile, sys, os
+          want = ["sounds/basic.ksf", "sounds/classic.ksf", "lyrics/lyrics.kdb"]
+          z = zipfile.ZipFile("/tmp/import.zip")
+          names = z.namelist()
+          by_base = {}
+          for n in names:
+              by_base.setdefault(n.rsplit("/", 1)[-1], n)
+          os.makedirs("/tmp/assets", exist_ok=True)
+          for key in want:
+              cand = None
+              if key in names:
+                  cand = key
+              else:
+                  suffixed = [n for n in names if n.endswith("/" + key)]
+                  if suffixed:
+                      cand = suffixed[0]
+                  elif key.rsplit("/", 1)[-1] in by_base:
+                      cand = by_base[key.rsplit("/", 1)[-1]]
+              if cand is None:
+                  print("::error::missing %s in USB bundle" % key)
+                  sys.exit(1)
+              out = "/tmp/assets/" + key.rsplit("/", 1)[-1]
+              with z.open(cand) as src, open(out, "wb") as dst:
+                  while True:
+                      chunk = src.read(1 << 20)
+                      if not chunk:
+                          break
+                      dst.write(chunk)
+              print("::notice::extracted %s -> %s (%d bytes)" % (cand, out, os.path.getsize(out)))
+          PYD
+          # The USB bundle wraps its big assets in the same KARA container the
+          # song packs use (32-byte header + ChaCha20 payload). Decrypt in place
+          # when needed, then gate on the real magic: RIFF for SF2, SQLite for kdb.
+          python3 -m pip install --quiet cryptography
+          python3 - <<'PYD'
+          import struct, sys
+          from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
+          KEY = bytes.fromhex('cb66f8dba48a131556bc26b5c90cc589960923121195e6bc81e1ee3802178a0e')
+
+          def decrypt_container(data):
+              if len(data) < 32:
+                  raise ValueError("too small for KARA header")
+              nonce = struct.unpack_from('<Q', data, 8)[0]
+              plen = struct.unpack_from('<Q', data, 16)[0]
+              if plen != len(data) - 32:
+                  raise ValueError("plen %d != body %d (partial file?)" % (plen, len(data) - 32))
+              enc = Cipher(algorithms.ChaCha20(KEY, struct.pack('<QQ', 0, nonce)), mode=None).encryptor()
+              return enc.update(data[32:32 + plen])
+
+          checks = [
+              ("/tmp/assets/basic.ksf", b"RIFF"),
+              ("/tmp/assets/classic.ksf", b"RIFF"),
+              ("/tmp/assets/lyrics.kdb", b"SQLite format 3\x00"),
+          ]
+          for path, magic in checks:
+              with open(path, "rb") as f:
+                  data = f.read()
+              if data[:4] == b"KARA":
+                  try:
+                      plain = decrypt_container(data)
+                  except Exception as ex:
+                      print("::error::decrypt failed for %s: %s" % (path, ex))
+                      sys.exit(1)
+                  if plain[:len(magic)] != magic:
+                      print("::error::decrypted magic wrong for %s: %r" % (path, plain[:16]))
+                      sys.exit(1)
+                  with open(path, "wb") as f:
+                      f.write(plain)
+                  print("::notice::decrypted %s -> %d bytes, magic ok" % (path, len(plain)))
+              elif data[:len(magic)] == magic:
+                  print("::notice::raw magic ok %s (%d bytes)" % (path, len(data)))
+              else:
+                  print("::error::bad magic for %s: %r" % (path, data[:16]))
+                  sys.exit(1)
+          PYD
+          gh release upload catalog \
+            /tmp/assets/basic.ksf \
+            /tmp/assets/classic.ksf \
+            /tmp/assets/lyrics.kdb \
+            --clobber
+          echo "::notice::assets published: $(ls -l /tmp/assets | tr '\n' ' ')"
+
+      - name: Probe lyric events and lyrics.kdb schema
+        if: ${{ inputs.mode == 'lyricprobe' }}
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
+            -o /tmp/01_OPM.zip \
+            https://github.com/ZyrusOfficial/OPENKaraoke/releases/download/catalog/01_OPM.zip
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
+            -o /tmp/lyrics.kdb \
+            https://github.com/ZyrusOfficial/OPENKaraoke/releases/download/catalog/lyrics.kdb
+          ls -lh /tmp/01_OPM.zip /tmp/lyrics.kdb
+          python3 .github/scripts/lyric_probe.py /tmp/01_OPM.zip /tmp/lyrics.kdb
+
+      # The app's soundfont is GeneralUser GS by S. Christian Collins: a
+      # hash-pinned copy from a mirror release (the licence asks redistributors
+      # to host their own copy, not hotlink the author's files). This mode
+      # proves what is live on the release, structurally validates the
+      # canonical file the way the app's parser will read it, and republishes
+      # it as basic.ksf (the URL the app already uses) plus its licence.
+      - name: Verify and publish the GeneralUser GS soundfont
+        if: ${{ inputs.mode == 'font' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          stage() { echo "::notice title=font-stage::$1"; }
+          CANON="https://github.com/andre-motta/rusty-claw/releases/download/soundfont-generaluser-gs-2.0.3/GeneralUser-GS.sf2"
+          LIC="https://github.com/andre-motta/rusty-claw/releases/download/soundfont-generaluser-gs-2.0.3/GeneralUser-GS-LICENSE.txt"
+          EXPECT="9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe"
+          stage "s1 download canonical + licence"
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/canonical.sf2 "$CANON"
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/GeneralUser-GS.LICENSE.txt "$LIC"
+          stage "s2 gate canonical (sha + structure)"
+          python3 .github/scripts/sf2_probe.py /tmp/canonical.sf2 "$EXPECT" --brief
+          stage "s3 fetch + probe live basic.ksf"
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o /tmp/current.ksf https://github.com/ZyrusOfficial/OPENKaraoke/releases/download/catalog/basic.ksf
+          python3 .github/scripts/sf2_probe.py /tmp/current.ksf --brief
+          stage "s4 provenance compare"
+          python3 -c "
+          import hashlib
+          cur = hashlib.sha256(open('/tmp/current.ksf', 'rb').read()).hexdigest()
+          can = hashlib.sha256(open('/tmp/canonical.sf2', 'rb').read()).hexdigest()
+          print('::notice title=soundfont-provenance::live basic.ksf sha256=' + cur + ' canonical sha256=' + can + ' identical=' + str(cur == can))
+          "
+          stage "s5 upload basic.ksf + licence"
+          cp /tmp/canonical.sf2 /tmp/basic.ksf
+          if ! up=$(gh release upload catalog /tmp/basic.ksf /tmp/GeneralUser-GS.LICENSE.txt --clobber 2>&1); then
+            echo "::error title=font-upload::${up:0:400}"
+            exit 1
+          fi
+          stage "s6 published $(stat -c%s /tmp/basic.ksf) bytes"

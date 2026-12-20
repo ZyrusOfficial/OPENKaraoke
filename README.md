@@ -13,7 +13,7 @@ mix. A PIN separates the master controls from the party.
   in-app diagnostics that name the actual problem (wrong network, router AP isolation,
   port conflict, room closed) instead of a generic "connection failed".
 
-Requires **Android 9 or newer** on every phone (the host included).
+Requires **Android 8.1 or newer** on every phone (the host included).
 
 ## Install (sideload)
 
@@ -72,7 +72,7 @@ and Android Lint (minSdk 28 gate) run before anything is published.
 ## Documentation
 
 * [docs/NETWORK_REVIEW.md](docs/NETWORK_REVIEW.md) — networking reliability, discovery,
-  diagnostics, Android 9 compatibility, and the situation-by-situation setup matrix.
+  diagnostics, Android 8.1+ compatibility, and the situation-by-situation setup matrix.
 * [docs/FUNCTION_AUDIT.md](docs/FUNCTION_AUDIT.md) — function-by-function audit trail.
 * [docs/KARA_OKAY_REVIEW.md](docs/KARA_OKAY_REVIEW.md) — study of KARA-OKAY's documented
   feature set and what OPENKaraoke should take from it.

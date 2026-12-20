@@ -108,9 +108,9 @@ Obvious codes (1234, 0000, 1111, ascending/descending runs) are *warned about bu
 * **The PIN is not used to gate joining the room.** Anyone on the Wi-Fi can join and queue a
   song; that is the point. It only gates transport control.
 
-## Android 9 (API 28) and the setup matrix
+## Android 8.1 (API 27) and the setup matrix
 
-Android 9 is a first-class target device (`minSdk = 28`), so compatibility is verified
+Android 8.1 (`minSdk = 27`) is the floor and Android 9 a first-class target, so compatibility is verified
 mechanically, not by hope:
 
 * **CI runs `lintDebug` as a gate.** Lint's `NewApi` detector checks every call, field and

@@ -338,6 +338,30 @@ class RoomManager(
         fresh
     }
 
+    /**
+     * Post a guest's message to the stage. Blank input is ignored (the state
+     * must not churn); text is trimmed and capped so a paste bomb cannot own
+     * the banner. Returns the current state either way.
+     */
+    fun showStageMessage(text: String): RoomState = synchronized(lock) {
+        val clean = text.trim().take(STAGE_MESSAGE_MAX_CHARS)
+        if (clean.isEmpty()) return@synchronized _state.value
+        // Strictly monotonic: two sends in the same millisecond would otherwise
+        // share an atMs, and the first message's delayed clear would blank the
+        // second (the test suite caught exactly that).
+        val atMs = maxOf(System.currentTimeMillis(), _state.value.stageMessageAtMs + 1)
+        updateState { copy(stageMessage = clean, stageMessageAtMs = atMs) }
+    }
+
+    /**
+     * Clear the message posted at [atMs]. A newer message (different [atMs])
+     * survives - the delayed clear of the previous one must not blank it.
+     */
+    fun clearStageMessage(atMs: Long): RoomState = synchronized(lock) {
+        if (_state.value.stageMessageAtMs != atMs) return@synchronized _state.value
+        updateState { copy(stageMessage = "", stageMessageAtMs = 0L) }
+    }
+
     private inline fun updateState(transform: RoomState.() -> RoomState): RoomState {
         val updated = _state.value.transform().copy(updatedAt = System.currentTimeMillis())
         _state.value = updated
@@ -345,6 +369,9 @@ class RoomManager(
     }
 
     companion object {
+        /** Cap for a guest's stage message: one banner, not a wall of text. */
+        const val STAGE_MESSAGE_MAX_CHARS = 140
+
         /**
          * Queue cap. A karaoke queue that grows without bound becomes a to-do list nobody
          * can find the end of, and every entry is a video the host must eventually serve.
