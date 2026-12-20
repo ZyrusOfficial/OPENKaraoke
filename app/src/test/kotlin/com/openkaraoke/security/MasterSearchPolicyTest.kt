@@ -8,6 +8,16 @@ import org.junit.Test
 class MasterSearchPolicyTest {
 
     @Test
+    fun `catalog search notes never mention YouTube`() {
+        // The default search must not promise quota it never spends; only the
+        // explicit fallback may say YouTube.
+        assertFalse(MasterSearchPolicy.SEARCHING_CATALOG.contains("youtube", ignoreCase = true))
+        assertFalse(MasterSearchPolicy.ANSWERED_CATALOG.contains("youtube", ignoreCase = true))
+        assertTrue(MasterSearchPolicy.SEARCHING_YOUTUBE.contains("YouTube"))
+        assertTrue(MasterSearchPolicy.SEARCHING_CATALOG.isNotBlank())
+    }
+
+    @Test
     fun `ordinary words always go to the room's router`() {
         // Whether this phone holds master control or owns keys no longer changes the
         // route: the host's router decides whose keys spend, and this phone's keys

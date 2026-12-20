@@ -31,6 +31,20 @@ object MasterSearchPolicy {
         HOST,
     }
 
+    /**
+     * Pre-answer note for the *default* search: the room's catalog, never YouTube.
+     * The catalog is the primary path on every phone; YouTube appears only after
+     * the explicit "Search on YouTube instead" tap, so this line must not promise
+     * quota the search is not spending.
+     */
+    const val SEARCHING_CATALOG = "Searching the room's catalog…"
+
+    /** Answer note when the catalog itself answered (no quota spent). */
+    const val ANSWERED_CATALOG = "From the room's catalog — no quota spent."
+
+    /** Pre-answer note for the explicit YouTube fallback only. */
+    const val SEARCHING_YOUTUBE = "Searching YouTube…"
+
     fun route(query: String): Route =
         if (isDirectReference(query)) Route.LOCAL else Route.HOST
 

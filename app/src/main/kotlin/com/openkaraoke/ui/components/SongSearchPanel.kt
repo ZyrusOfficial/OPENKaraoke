@@ -222,8 +222,8 @@ fun SongSearchPanel(
 
             results.isEmpty() && errorMessage.isNullOrBlank() -> EmptyState(
                 title = "Nothing matched \"$query\"",
-                body = "Try the song title without the artist, add \"karaoke\", or paste the " +
-                    "YouTube link directly.",
+                body = "Nothing in the room's catalog matched. Try the title without the " +
+                    "artist, add \"karaoke\", or tap Search on YouTube instead.",
                 actionLabel = "Search the sample tracks",
                 onAction = { onQueryChange("") },
                 icon = {

@@ -30,6 +30,13 @@ object LocalCatalogRanker {
     /** Result cap for a search-as-you-type list. */
     const val DEFAULT_LIMIT = 25
 
+    /**
+     * Hard ceiling on fuzzy-rescue rows. The rescue pass can scan the whole 47k
+     * corpus on a miss; stopping once this many fuzzy rows exist bounds that work
+     * on slow phones. Ranking is unaffected — the list caps at [DEFAULT_LIMIT] anyway.
+     */
+    const val FUZZY_CAP = 64
+
     private class Row(val tier: Int, val score: Int, val idx: Int)
 
     fun rank(index: CatalogIndex, rawQuery: String, limit: Int = DEFAULT_LIMIT): List<CatalogSong> {
@@ -54,6 +61,7 @@ object LocalCatalogRanker {
             val seen = BooleanArray(titles.size)
             for (r in matched) seen[r.idx] = true
             for (i in titles.indices) {
+                if (matched.size >= FUZZY_CAP) break
                 if (seen[i]) continue
                 val (tier, score) = scoreFuzzy(tokens, titles[i], artists[i])
                 if (tier >= 0) matched.add(Row(tier, score, i))

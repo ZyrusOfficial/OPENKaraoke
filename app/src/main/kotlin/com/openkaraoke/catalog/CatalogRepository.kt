@@ -40,6 +40,15 @@ class CatalogRepository(context: Context) {
     private val lock = Any()
     @Volatile private var index: CatalogIndex? = null
 
+    /**
+     * Network attempts for the index meta are rate-limited per session: a dead or
+     * hanging network otherwise re-pays connect/read timeouts on *every* search
+     * (10 s + 30 s each) while [index] stays null — the "search is slow" trap.
+     * The disk cache still serves instantly inside the window.
+     */
+    @Volatile private var lastNetAttemptMs = 0L
+    private val netRetryIntervalMs = 60_000L
+
     /** Already-parsed index, or null (never blocks, never networks). */
     fun loadedIndex(): CatalogIndex? = index
 
@@ -54,8 +63,16 @@ class CatalogRepository(context: Context) {
             val cachedMeta = metaFile.takeIf { it.exists() }?.readText(Charsets.UTF_8)
             val cachedSha = if (indexGzFile.exists()) sha256Hex(indexGzFile.readBytes()) else null
 
-            // 1. Network meta (best effort) decides whether the cache is current.
-            val remoteMeta = runCatching { httpGet(META_URL) }.getOrNull()?.toString(Charsets.UTF_8)
+            // 1. Network meta (best effort) decides whether the cache is current —
+            // at most once per netRetryIntervalMs while nothing is loaded, so a bad
+            // network can never turn every search into a 40-second timeout wait.
+            val now = System.currentTimeMillis()
+            val remoteMeta = if (now - lastNetAttemptMs >= netRetryIntervalMs) {
+                lastNetAttemptMs = now
+                runCatching { httpGet(META_URL) }.getOrNull()?.toString(Charsets.UTF_8)
+            } else {
+                null
+            }
             val remoteSha = remoteMeta?.let { metaSha(it) }
 
             val parsed = when {

@@ -280,6 +280,8 @@ class MainActivity : ComponentActivity() {
 
     /** The policy's route note before the live inventory line is appended. */
     private var routeNoteBase by mutableStateOf("")
+    /** Live key inventory lines belong to YouTube notes only (see refreshSearchNote). */
+    private var routeNoteInventory by mutableStateOf(false)
 
     /** Pending delayed clear of the current stage message (one at a time). */
     private var stageMessageClearJob: Job? = null
@@ -346,7 +348,17 @@ class MainActivity : ComponentActivity() {
         // the first search or browse instead of blocking one. Best effort: a dead
         // network still falls back to the on-demand load.
         lifecycleScope.launch {
-            runCatching { AppContainer.getCatalogRepository(applicationContext).awaitIndex() }
+            runCatching {
+                val index = AppContainer.getCatalogRepository(applicationContext).awaitIndex()
+                if (index != null) {
+                    // Fold the accent-insensitive caches here too: the first search
+                    // then costs only the scan, never a 47k-string fold on a slow phone.
+                    withContext(Dispatchers.IO) {
+                        index.foldedTitles()
+                        index.foldedArtists()
+                    }
+                }
+            }
         }
 
         // Master control expires on its own after 8 h, and nothing else notices an
@@ -1794,14 +1806,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshSearchNote() {
-        searchRouteNote = routeNoteBase + inventoryNote()
+        // The live key inventory belongs to YouTube notes only — appending quota
+        // lines under a catalog answer would contradict "no quota spent".
+        searchRouteNote = routeNoteBase + (if (routeNoteInventory) inventoryNote() else "")
     }
 
     /** Human line for who answered: the catalog, the cache, this room's host, or a member's keys. */
     private fun searchedViaNote(searchedBy: String): String = when {
         searchedBy.isBlank() ->
             MasterSearchPolicy.describe(MasterSearchPolicy.Route.HOST, hasMasterControl)
-        searchedBy == "catalog" -> "From the room's catalog — no quota spent."
+        searchedBy == "catalog" -> MasterSearchPolicy.ANSWERED_CATALOG
         searchedBy == "cache" -> "From the room's search cache — no quota spent."
         searchedBy == "Host" -> "With the host's keys."
         else -> "With $searchedBy's keys."
@@ -1839,6 +1853,11 @@ class MainActivity : ComponentActivity() {
         // Host-side searches have no wire requestId to compare against, so a sequence
         // number stands in: an older search finishing late must not overwrite a newer one.
         val seq = ++hostSearchSeq
+        // Catalog wording from the very first frame: the default search never
+        // spends quota, so it must never claim it is searching YouTube.
+        routeNoteBase = MasterSearchPolicy.SEARCHING_CATALOG
+        routeNoteInventory = false
+        refreshSearchNote()
         lifecycleScope.launch {
             // Catalog first: the default search answers from the local index only —
             // no keys, no quota, no YouTube round trip, so it is instant. The
@@ -1855,7 +1874,8 @@ class MainActivity : ComponentActivity() {
                 if (seq != hostSearchSeq) return@withContext
                 isSearching = false
                 searchResults = local
-                routeNoteBase = if (local.isEmpty()) "" else "From the catalog."
+                routeNoteInventory = false
+                routeNoteBase = if (local.isEmpty()) "" else MasterSearchPolicy.ANSWERED_CATALOG
                 refreshSearchNote()
             }
         }
@@ -1867,6 +1887,9 @@ class MainActivity : ComponentActivity() {
         isSearching = true
         searchError = null
         val seq = ++hostSearchSeq
+        routeNoteBase = MasterSearchPolicy.SEARCHING_YOUTUBE
+        routeNoteInventory = true
+        refreshSearchNote()
         lifecycleScope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 searchRouter.search(query, hostServer?.masterClientId)
@@ -1878,6 +1901,8 @@ class MainActivity : ComponentActivity() {
                 when (val result = outcome) {
                     is SearchRouter.Outcome.Served -> {
                         searchResults = result.songs
+                        routeNoteInventory =
+                            result.searchedBy != "catalog" && result.searchedBy != "cache"
                         routeNoteBase = searchedViaNote(result.searchedBy)
                         refreshSearchNote()
                     }
@@ -2043,6 +2068,8 @@ class MainActivity : ComponentActivity() {
                     if (msg.hostKeyCount > 0) hostKeyCount = msg.hostKeyCount
                     // The note follows the answer: which door it came through (cache,
                     // the host, or another member's keys) plus the live inventory.
+                    routeNoteInventory =
+                        msg.searchedBy != "catalog" && msg.searchedBy != "cache"
                     routeNoteBase = searchedViaNote(msg.searchedBy)
                     refreshSearchNote()
                 }
@@ -2262,7 +2289,14 @@ class MainActivity : ComponentActivity() {
         activeSearchRequestId = reqId
 
         val route = MasterSearchPolicy.route(query)
-        routeNoteBase = MasterSearchPolicy.describe(route, hasMasterControl)
+        // Default = catalog: say so before the answer lands. YouTube wording is
+        // reserved for the explicit "Search on YouTube instead" fallback.
+        routeNoteBase = if (route == MasterSearchPolicy.Route.LOCAL) {
+            MasterSearchPolicy.describe(route, hasMasterControl)
+        } else {
+            MasterSearchPolicy.SEARCHING_CATALOG
+        }
+        routeNoteInventory = false
         refreshSearchNote()
 
         if (route == MasterSearchPolicy.Route.LOCAL) {
@@ -2299,7 +2333,8 @@ class MainActivity : ComponentActivity() {
     private fun hostSearch(query: String) {
         val reqId = UUID.randomUUID().toString()
         activeSearchRequestId = reqId
-        routeNoteBase = MasterSearchPolicy.describe(MasterSearchPolicy.Route.HOST, hasMasterControl)
+        routeNoteBase = MasterSearchPolicy.SEARCHING_CATALOG
+        routeNoteInventory = false
         refreshSearchNote()
         guestClient?.send(ClientToHost.SearchSongs(query, reqId, guestId))
     }
@@ -2312,7 +2347,8 @@ class MainActivity : ComponentActivity() {
         if (query.isBlank()) return
         val reqId = UUID.randomUUID().toString()
         activeSearchRequestId = reqId
-        routeNoteBase = MasterSearchPolicy.describe(MasterSearchPolicy.Route.HOST, hasMasterControl)
+        routeNoteBase = MasterSearchPolicy.SEARCHING_YOUTUBE
+        routeNoteInventory = true
         refreshSearchNote()
         guestClient?.send(ClientToHost.SearchSongs(query, reqId, guestId, youtube = true))
     }
