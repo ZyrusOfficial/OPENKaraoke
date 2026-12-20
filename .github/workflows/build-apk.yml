@@ -311,20 +311,37 @@ jobs:
 
       - name: Install on a real Android 9 (API 28) system image
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          GH_TOKEN: ${{ github.token }}
         with:
           api-level: 28
           arch: x86_64
           disable-animations: true
           script: |
-            set -euo pipefail
+            # Step logs are not retrievable through this sandbox's network, so the
+            # result is mirrored to a commit comment — including when it fails.
+            # No comment at all means the emulator never booted (infra), not that
+            # the APK was rejected.
+            set -uo pipefail
             APK=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
-            echo "Installing $(basename "$APK") ($(stat -c%s "$APK") bytes) on API 28"
-            # This runs Android 9's own PackageParser, signature verifier and
-            # dex2oat — the exact code path a physical Android 9 phone runs. A
-            # failure here prints the INSTALL_FAILED_* / INSTALL_PARSE_FAILED_*
-            # reason that OEM installers hide behind "Failed to install app.
-            # Check the APK." and must block the release below.
-            adb install -r "$APK"
+            SDK=$(adb shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r' || true)
+            STATUS=0
+            OUT=$(adb install -r "$APK" 2>&1) || STATUS=$?
+            {
+              echo "### Android 9 (API 28) install gate"
+              echo
+              echo "- booted API level: \`${SDK:-unknown}\`"
+              echo "- apk bytes: $(stat -c%s "$APK")"
+              echo "- adb install exit: $STATUS"
+              echo '```'
+              echo "$OUT"
+              echo '```'
+            } > /tmp/install-report.md
+            cat /tmp/install-report.md
+            jq -Rs '{body: .}' /tmp/install-report.md > /tmp/install-comment.json
+            gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
+              --input /tmp/install-comment.json > /dev/null 2>&1 || true
+            exit $STATUS
 
       - name: Publish build log to job summary
         if: always()
