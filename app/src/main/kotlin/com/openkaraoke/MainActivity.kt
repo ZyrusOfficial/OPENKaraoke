@@ -59,6 +59,7 @@ import com.openkaraoke.audio.AudioPlaybackService
 import com.openkaraoke.audio.EchoSuppressor
 import com.openkaraoke.audio.MicCodec
 import com.openkaraoke.audio.MicEchoGate
+import com.openkaraoke.audio.MicGain
 import com.openkaraoke.audio.MicLinkController
 import com.openkaraoke.audio.MicStreamer
 import com.openkaraoke.catalog.LocalCatalogPlayer
@@ -288,6 +289,8 @@ class MainActivity : ComponentActivity() {
 
     // Mic state (Guest)
     private var isMicOn by mutableStateOf(false)
+    /** Guest-side mic boost: scales PCM before it leaves this phone (see MicGain). */
+    private var micGain by mutableStateOf(MicGain.DEFAULT_GAIN)
     private var micLevel by mutableFloatStateOf(0f)
     private var micError by mutableStateOf<String?>(null)
     /** What the mic actually negotiated (source, AEC/NS, sample rate) — shown to the user. */
@@ -340,6 +343,7 @@ class MainActivity : ComponentActivity() {
         forceMirroredStage = AppContainer.isForceMirroredStage(this)
         squashForMirror = AppContainer.isSquashForMirror(this)
         guestName = AppContainer.getSavedGuestName(this)
+        micGain = AppContainer.getSavedMicGain(this)
         localIpAddress = HostServer.getHostIpAddress(this)
         val lastHost = AppContainer.getLastHost(this)
 
@@ -855,6 +859,11 @@ class MainActivity : ComponentActivity() {
                             onSearchYouTube = { query -> hostSearchYouTube(query) },
                             onAddSong = { song ->
                                 guestClient?.send(ClientToHost.AddSong(song, guestId))
+                            },
+                            micGain = micGain,
+                            onMicGainChange = { value ->
+                                micGain = value
+                                AppContainer.saveMicGain(applicationContext, value)
                             },
                             onToggleMic = { toggleGuestMic() },
                             // The guest UI no longer offers transport controls; the host
@@ -2395,7 +2404,11 @@ class MainActivity : ComponentActivity() {
                 // bytes and only engages when a v3 host can decode it.
                 val (sent, conflated) = guestClient?.micStats() ?: (0L to 0L)
                 val codec = micLink.chooseCodec(sent, conflated)
-                guestClient?.sendAudio(MicCodec.encode(codec, pcm))
+                // Guest-side volume: the gate above stays tuned to the raw mic,
+                // and the boost runs before encode (encodeAudioFrame copies, so
+                // MicGain's scratch buffer is free to reuse).
+                val boosted = MicGain.boost(pcm, micGain)
+                guestClient?.sendAudio(MicCodec.encode(codec, boosted))
             }
         }
 

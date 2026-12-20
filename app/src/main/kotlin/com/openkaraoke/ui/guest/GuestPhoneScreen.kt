@@ -68,6 +68,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.openkaraoke.audio.MicGain
 import com.openkaraoke.model.QueueItem
 import com.openkaraoke.model.RoomState
 import com.openkaraoke.model.Song
@@ -125,6 +126,9 @@ fun GuestPhoneScreen(
     micSampleRate: Int = 0,
     micNeedsHeadphones: Boolean = false,
     guestMicMuted: Boolean = false,
+    /** Mic boost sent with each frame: 1 = unity, up to [MicGain.MAX_GAIN]. */
+    micGain: Float = 1f,
+    onMicGainChange: (Float) -> Unit = {},
     isReconnecting: Boolean = false,
     reconnectAttempt: Int = 0,
     linkRttMs: Long = 0,
@@ -256,6 +260,8 @@ fun GuestPhoneScreen(
                             sampleRate = micSampleRate,
                             needsHeadphones = micNeedsHeadphones,
                             hostMuted = guestMicMuted,
+                            micGain = micGain,
+                            onMicGainChange = onMicGainChange,
                             onToggleMic = onToggleMic
                         )
 
@@ -466,6 +472,8 @@ private fun MicTab(
     sampleRate: Int,
     needsHeadphones: Boolean,
     hostMuted: Boolean,
+    micGain: Float,
+    onMicGainChange: (Float) -> Unit,
     onToggleMic: () -> Unit,
 ) {
     val animatedLevel by animateFloatAsState(
@@ -590,6 +598,36 @@ private fun MicTab(
                         )
                 )
             }
+        }
+
+        // Guest-side volume: AudioRecord has no gain API on any Android version,
+        // so the boost scales PCM before it leaves this phone (see MicGain). The
+        // input-level meter above stays raw — it reports the mic, not the boost.
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                SectionLabel("Mic volume")
+                Text(
+                    text = "${(micGain * 10).roundToInt() / 10f}\u00d7",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(Space.xs))
+            Slider(
+                value = micGain,
+                onValueChange = onMicGainChange,
+                valueRange = MicGain.MIN_GAIN..MicGain.MAX_GAIN,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                text = "Scales your voice before it leaves this phone. Raise it if the " +
+                    "room hears you too softly.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         // Honest readout of the negotiated capture. "Echo cancellation: off" explains a
