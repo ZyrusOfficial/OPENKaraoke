@@ -232,6 +232,7 @@ jobs:
           # structurally wrong artifact can never reach the release.
           APK=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
           BT=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -n1)
+          AUDIT_BAD=0
           {
             echo '### APK Android-9 compatibility audit'
             echo
@@ -245,7 +246,7 @@ jobs:
             else
               echo '- **FAILED**'
               tail -n 5 /tmp/ziptest.log
-              exit 1
+              AUDIT_BAD=1
             fi
             echo
             echo '**signature schemes** (a phone that has an older, differently-signed copy refuses the update — uninstall first):'
@@ -254,7 +255,7 @@ jobs:
             else
               echo '- **verify FAILED**'
               cat /tmp/sig.log
-              exit 1
+              AUDIT_BAD=1
             fi
             echo
             echo '**v1 JAR signature — the check OEM installers actually make:**'
@@ -266,7 +267,7 @@ jobs:
             else
               echo '- **v1 MISSING — OEM package installers (vivo, HONOR, OnePlus, Fire OS) reject v2-only APKs with a parse/invalid-package error while Pixels install them fine. This must be fixed before release.**'
               cat /tmp/sig23.log
-              exit 1
+              AUDIT_BAD=1
             fi
             echo
             echo '**signature files in the APK (ground truth for v1):**'
@@ -281,7 +282,7 @@ jobs:
             echo '**dex format** (minSdk 27 allows 035/037/038 — D8 emits 038; 039+ needs Android 9):'
             DEX_BAD=0
             for e in $(unzip -Z1 "$APK" | grep -E '^classes[0-9]*\.dex$'); do
-              MAGIC=$(unzip -p "$APK" "$e" | head -c 8 | tr -c '[:print:]' '.')
+              MAGIC=$(unzip -p "$APK" "$e" | head -c 8 | tr -c '[:print:]' '.' || :)
               printf -- '- %s: %s\n' "$e" "$MAGIC"
               case "$MAGIC" in
                 dex.035. | dex.037. | dex.038.) ;;
@@ -290,7 +291,7 @@ jobs:
             done
             if [ "$DEX_BAD" -ne 0 ]; then
               echo '- **UNSUPPORTED DEX VERSION for minSdk 27 — Android 8.1 (API 27) reads at most dex.038; a newer magic fails the install with "Check the APK".**'
-              exit 1
+              AUDIT_BAD=1
             fi
             echo
             echo '**bundled soundfont** (first launch must work offline):'
@@ -300,21 +301,22 @@ jobs:
                 echo "- assets/basic.ksf: $SF_SIZE bytes ✓ (GeneralUser GS 2.0.3)"
               else
                 echo "- assets/basic.ksf: $SF_SIZE bytes — expected 32319396 (canonical GeneralUser GS size)"
-                exit 1
+                AUDIT_BAD=1
               fi
             else
               echo '- **assets/basic.ksf MISSING from the APK** — the bundle step did not run or the asset was stripped'
-              exit 1
+              AUDIT_BAD=1
             fi
 
             echo
             echo '**bundled catalog seed** (the first search on a fresh install must answer offline):'
-            if unzip -Z1 "$APK" | grep -qx 'assets/index.json.gz'; then
+            unzip -Z1 "$APK" > /tmp/apk-entries.txt || true
+            if grep -qx 'assets/index.json.gz' /tmp/apk-entries.txt; then
               SEED_SIZE=$(unzip -l "$APK" | awk '/assets\/index\.json\.gz/ {print $1; exit}')
               echo "- assets/index.json.gz: $SEED_SIZE bytes ✓ (catalog index seed, sha256-verified at build)"
             else
               echo '- **assets/index.json.gz MISSING from the APK** — the first launch would have to download the catalog before any search could answer'
-              exit 1
+              AUDIT_BAD=1
             fi
             echo
             echo '**badging:**'
@@ -337,6 +339,10 @@ jobs:
           jq -Rs '{body: .}' /tmp/apk-audit.md > /tmp/apk-audit.json
           gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" \
             --input /tmp/apk-audit.json > /dev/null || true
+          if [ "$AUDIT_BAD" -ne 0 ]; then
+            echo "::error title=APK audit failed::the failing check is recorded in the audit comment"
+            exit 1
+          fi
 
       - name: KVM preflight for the install gate
         env:
