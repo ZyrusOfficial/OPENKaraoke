@@ -69,4 +69,4 @@ __pycache__/
 
 # Bundled soundfont: downloaded hash-verified by CI at build time, never committed
 app/src/main/assets/basic.ksf
-app/src/main/assets/index.json.gz
+app/src/main/assets/catalog-index.bin

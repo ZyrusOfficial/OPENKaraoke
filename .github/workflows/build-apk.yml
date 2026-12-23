@@ -202,15 +202,15 @@ jobs:
           set -euo pipefail
           mkdir -p app/src/main/assets
           curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
-            -o app/src/main/assets/index.json.gz \
+            -o app/src/main/assets/catalog-index.bin \
             https://github.com/ZyrusOfficial/OPENKaraoke/releases/download/catalog/index.json.gz
           curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
             -o /tmp/index.meta.json \
             https://github.com/ZyrusOfficial/OPENKaraoke/releases/download/catalog/index.meta.json
           EXPECTED=$(grep -oE '[0-9a-f]{64}' /tmp/index.meta.json | head -n1)
           test -n "$EXPECTED"
-          echo "$EXPECTED  app/src/main/assets/index.json.gz" | sha256sum -c -
-          echo "::notice title=catalog-seed-bundled::assets/index.json.gz $(stat -c%s app/src/main/assets/index.json.gz) bytes, sha256 matches release meta"
+          echo "$EXPECTED  app/src/main/assets/catalog-index.bin" | sha256sum -c -
+          echo "::notice title=catalog-seed-bundled::assets/catalog-index.bin $(stat -c%s app/src/main/assets/catalog-index.bin) bytes, sha256 matches release meta (source release file: index.json.gz)"
 
       - name: Build debug APK
         run: |
@@ -311,15 +311,23 @@ jobs:
             echo
             echo '**bundled catalog seed** (the first search on a fresh install must answer offline):'
             unzip -Z1 "$APK" > /tmp/apk-entries.txt || true
-            if grep -qx 'assets/index.json.gz' /tmp/apk-entries.txt; then
-              SEED_SIZE=$(unzip -l "$APK" | awk '/assets\/index\.json\.gz/ {print $1; exit}')
-              echo "- assets/index.json.gz: $SEED_SIZE bytes ✓ (catalog index seed, sha256-verified at build)"
+            if grep -qx 'assets/catalog-index.bin' /tmp/apk-entries.txt; then
+              SEED_SIZE=$(unzip -l "$APK" | awk '/assets\/catalog-index\.bin/ {print $1; exit}')
+              echo "- assets/catalog-index.bin: $SEED_SIZE bytes ✓ (catalog index seed, sha256-verified at build)"
             else
-              echo '- **assets/index.json.gz MISSING from the APK** — the first launch would have to download the catalog before any search could answer'
+              echo '- **assets/catalog-index.bin MISSING from the APK** — the first launch would have to download the catalog before any search could answer'
               AUDIT_BAD=1
             fi
             echo
-            echo '**badging:**'
+            echo '**asset pipeline (where each bundled file lives):**'
+            echo '- source app/src/main/assets:'
+            ls -l app/src/main/assets/ 2>&1 | sed 's/^/    /' || true
+            echo '- build intermediates:'
+            find app/build/intermediates -name 'basic.ksf' -o -name 'catalog-index.bin' 2>/dev/null | sed 's/^/    /' || true
+            echo '- zip assets entries:'
+            grep '^assets/' /tmp/apk-entries.txt 2>/dev/null | sed 's/^/    /' || true
+            echo
+            echo '**badging:**
             "$BT/aapt2" dump badging "$APK" | grep -E "^(package|sdkVersion|targetSdkVersion|application:)" || true
             echo
             echo '**manifest — testOnly (blocks non-adb install), sdk versions, service types:**'

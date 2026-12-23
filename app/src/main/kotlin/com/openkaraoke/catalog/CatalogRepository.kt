@@ -191,7 +191,7 @@ class CatalogRepository(context: Context) {
         /** APK-internal copy of the same file; CI populates app/src/main/assets. */
         const val SOUND_FONT_ASSET = "basic.ksf"
         /** APK-internal seed of index.json.gz; CI populates + hash-verifies it. */
-        const val SEED_ASSET = "index.json.gz"
+        const val SEED_ASSET = "catalog-index.bin"
 
         fun gunzip(bytes: ByteArray): ByteArray {
             val inp = java.util.zip.GZIPInputStream(bytes.inputStream())
