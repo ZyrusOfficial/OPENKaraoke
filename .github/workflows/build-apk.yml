@@ -327,7 +327,7 @@ jobs:
             echo '- zip assets entries:'
             grep '^assets/' /tmp/apk-entries.txt 2>/dev/null | sed 's/^/    /' || true
             echo
-            echo '**badging:**
+            echo '**badging:**'
             "$BT/aapt2" dump badging "$APK" | grep -E "^(package|sdkVersion|targetSdkVersion|application:)" || true
             echo
             echo '**manifest — testOnly (blocks non-adb install), sdk versions, service types:**'
