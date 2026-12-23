@@ -193,6 +193,25 @@ jobs:
             | sha256sum -c -
           echo "::notice title=soundfont-bundled::assets/basic.ksf $(stat -c%s app/src/main/assets/basic.ksf) bytes, sha256 verified"
 
+      # The catalog index ships as an APK seed so the very first search on a
+      # fresh install is served locally instead of waiting on a network pull.
+      # CI verifies it against the release meta's sha256 - the same check the
+      # app performs at runtime - and refuses to build a stale seed.
+      - name: Bundle the catalog index seed
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/assets
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
+            -o app/src/main/assets/index.json.gz \
+            https://github.com/ZyrusOfficial/OPENKaraoke/releases/download/catalog/index.json.gz
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 \
+            -o /tmp/index.meta.json \
+            https://github.com/ZyrusOfficial/OPENKaraoke/releases/download/catalog/index.meta.json
+          EXPECTED=$(grep -oE '[0-9a-f]{64}' /tmp/index.meta.json | head -n1)
+          test -n "$EXPECTED"
+          echo "$EXPECTED  app/src/main/assets/index.json.gz" | sha256sum -c -
+          echo "::notice title=catalog-seed-bundled::assets/index.json.gz $(stat -c%s app/src/main/assets/index.json.gz) bytes, sha256 matches release meta"
+
       - name: Build debug APK
         run: |
           set -o pipefail
@@ -285,6 +304,16 @@ jobs:
               fi
             else
               echo '- **assets/basic.ksf MISSING from the APK** — the bundle step did not run or the asset was stripped'
+              exit 1
+            fi
+
+            echo
+            echo '**bundled catalog seed** (the first search on a fresh install must answer offline):'
+            if unzip -Z1 "$APK" | grep -qx 'assets/index.json.gz'; then
+              SEED_SIZE=$(unzip -l "$APK" | awk '/assets\/index\.json\.gz/ {print $1; exit}')
+              echo "- assets/index.json.gz: $SEED_SIZE bytes ✓ (catalog index seed, sha256-verified at build)"
+            else
+              echo '- **assets/index.json.gz MISSING from the APK** — the first launch would have to download the catalog before any search could answer'
               exit 1
             fi
             echo

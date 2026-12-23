@@ -142,4 +142,88 @@ class LocalCatalogRankerTest {
         assertEquals("Nino", idx.search("niño")[0].title)
         assertEquals("Nino", idx.search("NIÑO")[0].title)
     }
+
+    @Test
+    fun referencePass1MatchesTheFastPath() {
+        // The fast-path early returns must be a pure speed-up: diff every row
+        // against a straight transcription of the original consider() loop.
+        val rows = listOf(
+            CatalogSong("Takipsilim", "Tarkan", 0, 1000, "mid"),
+            CatalogSong("Bohemian Rhapsody", "Queen", 0, 1000, "mid"),
+            CatalogSong("Bohemian", "Queen", 0, 1000, "mid"),
+            CatalogSong("Yellow", "Coldplay", 0, 1000, "mid"),
+            CatalogSong("Yellow Submarine", "The Beatles", 0, 1000, "mid"),
+            CatalogSong("My Heart Will Go On", "Celine Dion", 0, 1000, "mid"),
+            CatalogSong("heart of gold", "Neil Young", 0, 1000, "mid"),
+            CatalogSong("Hey There Delilah", "Plain White T's", 0, 1000, "mid"),
+            CatalogSong("Don't Stop Believin'", "Journey", 0, 1000, "mid"),
+            CatalogSong("a", "", 0, 1000, "mid"),
+            CatalogSong("", "Various Artists", 0, 1000, "mid"),
+            CatalogSong("Nino", "Bamboo", 0, 1000, "mid"),
+        )
+        val queries = listOf(
+            "takipsilim", "queen", "yellow", "bohemian queen", "heart go",
+            "delilah", "plain white", "nino", "submarine", "gold", "a",
+            "yellow submarine", "don't stop", "my heart", "celine dion",
+            "the beatles", "zzz no match", "bohem", "neil young heart", "",
+        )
+        for (raw in queries) {
+            val query = com.openkaraoke.youtube.SearchRanker.normalise(raw)
+            val tokens = query.split(' ').filter { it.isNotEmpty() }
+            for (row in rows) {
+                assertEquals(
+                    "query='$raw' title='${row.title}' artist='${row.artist}'",
+                    referencePass1(query, tokens, row.title, row.artist, row),
+                    LocalCatalogRanker.scorePass1(query, tokens, row.title, row.artist, row),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun multiTokenSpreadMatchesWithoutTheFullPhrase() {
+        // "heart go" never appears as a substring ("heart will go"), so only the
+        // token tier can match — the fast path must not over-reject it.
+        val hits = titles("heart go")
+        assertTrue("expected My Heart Will Go On in $hits", hits.contains("My Heart Will Go On"))
+    }
+
+    @Test
+    fun artistPrefixStillRanks() {
+        // celine -> "Celine Dion" startsWith at tier 3 even though every title misses.
+        val hits = titles("celine")
+        assertEquals("My Heart Will Go On", hits.firstOrNull())
+    }
+
+    /** Verbatim transcription of the pre-optimization pass-1 loop. */
+    private fun referencePass1(
+        query: String,
+        tokens: List<String>,
+        title: String,
+        artist: String,
+        song: CatalogSong,
+    ): Pair<Int, Int> {
+        var tier = Int.MAX_VALUE
+        var score = 0
+        fun consider(t: Int, s: Int) {
+            if (t < tier || (t == tier && s > score)) { tier = t; score = s }
+        }
+        if (title == query) consider(0, 1000)
+        if (artist == query) consider(0, 600)
+        if (title.startsWith(query)) consider(1, 400 + if (title.length == query.length) 50 else 0)
+        if (LocalCatalogRanker.wordStarts(title, query)) consider(2, 300)
+        if (title.contains(query)) consider(3, 200)
+        if (artist.startsWith(query)) consider(3, 150)
+        if (artist.contains(query)) consider(3, 75)
+        if (tokens.isNotEmpty() && tokens.all { title.contains(it) || artist.contains(it) }) {
+            var hits = 0
+            for (t in tokens) if (title.contains(t)) hits++
+            val both = title.contains(tokens[0]) && artist.contains(tokens[0])
+            var s = 100 + 40 * (tokens.size - 1) + 10 * hits
+            if (song.title.length <= 12) s += 5
+            if (both) s = s * 3 / 2
+            consider(3, s)
+        }
+        return if (tier == Int.MAX_VALUE) (-1 to 0) else (tier to score)
+    }
 }

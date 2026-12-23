@@ -347,23 +347,29 @@ class MainActivity : ComponentActivity() {
         localIpAddress = HostServer.getHostIpAddress(this)
         val lastHost = AppContainer.getLastHost(this)
 
-        // Warm the catalog at app open: the first-ever run downloads the ~800 KB
-        // index once, later runs parse it from disk — either way it is ready before
-        // the first search or browse instead of blocking one. Best effort: a dead
-        // network still falls back to the on-demand load.
-        lifecycleScope.launch {
+        // Catalog prefetch at HIGH priority — the feature the party feels first.
+        // One dedicated thread raised above normal app priority so the index is
+        // parsed and the accent-fold caches are built before the first search
+        // instead of racing it: disk copy on later runs, the CI-bundled APK seed
+        // on the very first, a parallel meta+gz pull when neither exists. Then
+        // refresh() keeps the cache current in the background — searches never
+        // wait on the network either way.
+        Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY)
             runCatching {
-                val index = AppContainer.getCatalogRepository(applicationContext).awaitIndex()
-                if (index != null) {
-                    // Fold the accent-insensitive caches here too: the first search
-                    // then costs only the scan, never a 47k-string fold on a slow phone.
-                    withContext(Dispatchers.IO) {
-                        index.foldedTitles()
-                        index.foldedArtists()
-                    }
+                val repo = AppContainer.getCatalogRepository(applicationContext)
+                val served = repo.ensureIndex()
+                served?.foldedTitles()
+                served?.foldedArtists()
+                repo.refresh()
+                // refresh may have swapped in a newer index — fold that too.
+                val fresh = repo.loadedIndex()
+                if (fresh != null && fresh !== served) {
+                    fresh.foldedTitles()
+                    fresh.foldedArtists()
                 }
             }
-        }
+        }, "catalog-prefetch").start()
 
         // Master control expires on its own after 8 h, and nothing else notices an
         // expiry: the grant vanishes from current() but masterClientId and the room's
@@ -1324,25 +1330,29 @@ class MainActivity : ComponentActivity() {
             is ClientToHost.SearchSongs -> {
                 val guestId = server?.sessions?.guestIdFor(clientId) ?: return
                 if (guestId.isBlank()) return
-                // SearchSongs is the only message that spends YouTube quota, and nothing
-                // else rate-limits it: one search per socket every 1.5 s, plus a query cap
-                // so a huge paste cannot turn into a huge bill.
-                val nowMs = System.currentTimeMillis()
-                val lastMs = searchLastAtMs[clientId] ?: 0L
-                if (nowMs - lastMs < SEARCH_MIN_INTERVAL_MS) {
-                    server?.sendToClient(
-                        clientId,
-                        HostToClient.SearchResults(
-                            requestId = message.requestId,
-                            songs = emptyList(),
-                            error = "Hang on — one search every couple of seconds.",
-                            searchedByHost = true,
-                            hostKeyCount = AppContainer.getYouTubeApi(applicationContext).keyCount()
+                // Rate-limit only the YouTube ladder — the half that spends real
+                // quota and delegates to other members: one search per socket per
+                // 1.5 s. A catalog answer is a ~10 ms local scan, and throttling
+                // it made a guest's fast second search fail with "Hang on" — the
+                // opposite of the fast search this feature exists to provide.
+                if (message.youtube) {
+                    val nowMs = System.currentTimeMillis()
+                    val lastMs = searchLastAtMs[clientId] ?: 0L
+                    if (nowMs - lastMs < SEARCH_MIN_INTERVAL_MS) {
+                        server?.sendToClient(
+                            clientId,
+                            HostToClient.SearchResults(
+                                requestId = message.requestId,
+                                songs = emptyList(),
+                                error = "Hang on — one search every couple of seconds.",
+                                searchedByHost = true,
+                                hostKeyCount = AppContainer.getYouTubeApi(applicationContext).keyCount()
+                            )
                         )
-                    )
-                    return
+                        return
+                    }
+                    searchLastAtMs[clientId] = nowMs
                 }
-                searchLastAtMs[clientId] = nowMs
                 val query = message.query.take(200)
                 lifecycleScope.launch {
                     val keyCount = hostPoolKeyCount()
@@ -2559,7 +2569,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val TAG = "OpenKaraoke"
 
-        /** One SearchSongs per socket per this interval — quota is the scarce resource. */
+        /** One *YouTube* SearchSongs per socket per this interval — quota is the
+         * scarce resource. Catalog searches are deliberately not throttled. */
         private const val SEARCH_MIN_INTERVAL_MS = 1_500L
 
         /** How long a guest's stage message stays on the TV. */

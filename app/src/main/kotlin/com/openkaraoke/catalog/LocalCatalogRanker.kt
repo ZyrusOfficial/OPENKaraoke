@@ -72,36 +72,59 @@ object LocalCatalogRanker {
         return matched.asSequence().take(limit).map { index.songs[it.idx] }.toList()
     }
 
-    /** Tier (lower wins), then score, then original index order - mirrors SearchRanker.rank. */
-    private fun scorePass1(
+    /**
+     * Pass-1 score for one row: exact (0) > prefix (1) > word-start (2) >
+     * contains/token (3), or -1 for no match. Public so tests can diff it
+     * against a straight transcription of the original consider() loop.
+     *
+     * The early returns are pure speed: an exact or prefix hit cannot be
+     * outranked by any lower tier, wordStarts implies contains, and a row
+     * that contains neither the full query nor - for a single-token query -
+     * its only token has no remaining candidate: two indexOf calls reject
+     * most of the 47k corpus instead of the original six to eight.
+     */
+    fun scorePass1(
         query: String,
         tokens: List<String>,
         title: String,
         artist: String,
         song: CatalogSong,
     ): Pair<Int, Int> {
+        if (title == query) return 0 to 1000
+        if (artist == query) return 0 to 600
+        if (title.startsWith(query)) return 1 to (400 + if (title.length == query.length) 50 else 0)
+
+        val inTitle = title.contains(query)
+        if (inTitle && wordStarts(title, query)) return 2 to 300
+        val inArtist = artist.contains(query)
+
+        // Single-token query whose token IS the full query: the token tier
+        // below collapses to the contains checks above, so a double miss is
+        // final - no other candidate can exist.
+        if (!inTitle && !inArtist && tokens.size == 1 && tokens[0] == query) return -1 to 0
+
         var tier = Int.MAX_VALUE
         var score = 0
         fun consider(t: Int, s: Int) {
             if (t < tier || (t == tier && s > score)) { tier = t; score = s }
         }
 
-        if (title == query) consider(0, 1000)
-        if (artist == query) consider(0, 600)
-        if (title.startsWith(query)) consider(1, 400 + if (title.length == query.length) 50 else 0)
-        if (wordStarts(title, query)) consider(2, 300)
-        if (title.contains(query)) consider(3, 200)
-        if (artist.startsWith(query)) consider(3, 150)
-        if (artist.contains(query)) consider(3, 75)
+        if (inTitle) consider(3, 200)
+        if (inArtist && artist.startsWith(query)) consider(3, 150)
+        if (inArtist) consider(3, 75)
 
-        if (tokens.isNotEmpty() && tokens.all { title.contains(it) || artist.contains(it) }) {
-            var hits = 0
-            for (t in tokens) if (title.contains(t)) hits++
-            val both = title.contains(tokens[0]) && artist.contains(tokens[0])
-            var s = 100 + 40 * (tokens.size - 1) + 10 * hits
-            if (song.title.length <= 12) s += 5          // canonical short titles win ties
-            if (both) s = s * 3 / 2                      // title AND artist hit
-            consider(3, s)
+        if (tokens.isNotEmpty()) {
+            val singleIsQuery = tokens.size == 1 && tokens[0] == query
+            val allHit = singleIsQuery || tokens.all { title.contains(it) || artist.contains(it) }
+            if (allHit) {
+                var hits = 0
+                for (t in tokens) if (title.contains(t)) hits++
+                val both = title.contains(tokens[0]) && artist.contains(tokens[0])
+                var s = 100 + 40 * (tokens.size - 1) + 10 * hits
+                if (song.title.length <= 12) s += 5          // canonical short titles win ties
+                if (both) s = s * 3 / 2                      // title AND artist hit
+                consider(3, s)
+            }
         }
 
         return if (tier == Int.MAX_VALUE) (-1 to 0) else (tier to score)

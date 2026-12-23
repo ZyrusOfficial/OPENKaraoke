@@ -14,16 +14,23 @@ import java.util.concurrent.TimeUnit
  *
  * Source of truth is the `catalog` GitHub release:
  *
- *     index.meta.json  (258 B)  fetched first: carries sha256 of index.json.gz
- *     index.json.gz    (~800 KB) fetched only when the sha differs from cache
+ *     index.meta.json  (258 B)  carries the sha256 of index.json.gz
+ *     index.json.gz    (~800 KB) the index itself
  *
- * Cold start with a warm cache parses from disk and touches no network; a
- * re-import flips the sha and pulls the new ~800 KB exactly once. When the
- * network is down, the cached index still serves (stale is better than no
- * catalog at a party).
+ * Serving and refreshing are deliberately split, because a search must never
+ * wait on the network:
+ *
+ *  - [ensureIndex] serves from memory, then the disk cache, then the seed CI
+ *    bundles into APK assets (first launch is instant and offline), and only
+ *    falls back to a synchronous *parallel* meta+gz download when none of
+ *    those exist - a local dev build without the seed.
+ *  - [refresh] runs once per app open on the high-priority prefetch thread:
+ *    a rate-limited 258 B meta check, a gz pull only when the release sha
+ *    moved, then a swap. The download happens outside the serve lock, so a
+ *    refresh in flight never stalls a search.
  *
  * Threading: [awaitIndex] is the suspend entry point (Dispatchers.IO inside);
- * everything else is blocking and must be called off the main thread.
+ * [ensureIndex] and [refresh] are blocking and must run off the main thread.
  */
 class CatalogRepository(context: Context) {
 
@@ -41,69 +48,123 @@ class CatalogRepository(context: Context) {
     @Volatile private var index: CatalogIndex? = null
 
     /**
-     * Network attempts for the index meta are rate-limited per session: a dead or
-     * hanging network otherwise re-pays connect/read timeouts on *every* search
-     * (10 s + 30 s each) while [index] stays null — the "search is slow" trap.
-     * The disk cache still serves instantly inside the window.
+     * Network attempts are rate-limited per session: a dead or hanging network
+     * otherwise re-pays connect/read timeouts on *every* attempt (10 s + 30 s
+     * each) while nothing is loaded - the "search is slow" trap. Shared by the
+     * cold load and [refresh].
      */
     @Volatile private var lastNetAttemptMs = 0L
     private val netRetryIntervalMs = 60_000L
+
+    /** sha256 of the APK-bundled seed, computed once (null when no seed ships). */
+    private val seedSha: String? by lazy {
+        runCatching {
+            appContext.assets.open(SEED_ASSET).use { sha256Hex(it.readBytes()) }
+        }.getOrNull()
+    }
 
     /** Already-parsed index, or null (never blocks, never networks). */
     fun loadedIndex(): CatalogIndex? = index
 
     suspend fun awaitIndex(): CatalogIndex? = withContext(Dispatchers.IO) { ensureIndex() }
 
-    /** Blocking load with the disk/network strategy described on the class. */
+    /**
+     * Serve path: memory -> disk -> APK seed -> (only when all three are
+     * missing) a synchronous parallel pull of meta+gz. Never touches the
+     * network while a local copy exists; freshness is [refresh]'s job.
+     */
     fun ensureIndex(): CatalogIndex? {
         index?.let { return it }
         synchronized(lock) {
             index?.let { return it }
 
-            val cachedMeta = metaFile.takeIf { it.exists() }?.readText(Charsets.UTF_8)
-            val cachedSha = if (indexGzFile.exists()) sha256Hex(indexGzFile.readBytes()) else null
-
-            // 1. Network meta (best effort) decides whether the cache is current —
-            // at most once per netRetryIntervalMs while nothing is loaded, so a bad
-            // network can never turn every search into a 40-second timeout wait.
-            val now = System.currentTimeMillis()
-            val remoteMeta = if (now - lastNetAttemptMs >= netRetryIntervalMs) {
-                lastNetAttemptMs = now
-                runCatching { httpGet(META_URL) }.getOrNull()?.toString(Charsets.UTF_8)
-            } else {
-                null
-            }
-            val remoteSha = remoteMeta?.let { metaSha(it) }
-
-            val parsed = when {
-                remoteSha != null && cachedSha == remoteSha && cachedSha != null ->
-                    parseCached() // cache current - the normal warm path
-                remoteSha != null -> {
-                    // Cache stale (or absent): pull the gz the meta promises.
-                    val gz = runCatching { httpGet(INDEX_GZ_URL) }.getOrNull()
-                    if (gz != null) {
-                        val actual = sha256Hex(gz)
-                        if (actual != remoteSha) {
-                            null // release changed under us; retry next call
-                        } else {
-                            indexGzFile.writeBytes(gz)
-                            if (remoteMeta != null) metaFile.writeText(remoteMeta, Charsets.UTF_8)
-                            parse(gz)
-                        }
-                    } else {
-                        parseCached() // network lost mid-refresh: serve stale
-                    }
+            // 1. Disk cache: the normal path from the second app open on.
+            if (indexGzFile.exists()) {
+                runCatching { parse(indexGzFile.readBytes()) }.getOrNull()?.let { parsed ->
+                    index = parsed
+                    return parsed
                 }
-                else -> parseCached() // no network at all: cached or nothing
+                // Unreadable/corrupt: fall through - seed or refresh repairs it.
             }
 
-            if (parsed != null) index = parsed
-            return parsed
+            // 2. APK seed (CI hash-verifies it against the release meta): the
+            // first launch serves instantly, offline. Copy to disk so later
+            // opens skip the asset read entirely.
+            seedBytes()?.let { bytes ->
+                runCatching { parse(bytes) }.getOrNull()?.let { parsed ->
+                    runCatching { indexGzFile.writeBytes(bytes) }
+                    index = parsed
+                    return parsed
+                }
+            }
+
+            // 3. Nothing local at all (local dev build without the seed): pull
+            // it now. Both release URLs are known up front, so meta and gz are
+            // fetched in parallel - one round trip instead of two.
+            return coldLoad()?.also { index = it }
         }
     }
 
-    private fun parseCached(): CatalogIndex? =
-        if (indexGzFile.exists()) runCatching { parse(indexGzFile.readBytes()) }.getOrNull() else null
+    /**
+     * Background freshness check - called once per app open by the prefetch
+     * thread, never by a search. The gz download runs outside [lock]; only the
+     * final write + swap is serialized against [ensureIndex].
+     */
+    fun refresh() {
+        val now = System.currentTimeMillis()
+        if (now - lastNetAttemptMs < netRetryIntervalMs) return
+        lastNetAttemptMs = now
+        val remoteMeta = runCatching { httpGet(META_URL) }.getOrNull() ?: return
+        val metaText = remoteMeta.toString(Charsets.UTF_8)
+        val remoteSha = metaSha(metaText) ?: return
+        // Compare against whatever would be served next: disk wins over seed.
+        val localSha = if (indexGzFile.exists()) {
+            runCatching { sha256Hex(indexGzFile.readBytes()) }.getOrNull()
+        } else {
+            seedSha
+        }
+        if (localSha == remoteSha) return // cache current - the normal path
+        val gz = runCatching { httpGet(INDEX_GZ_URL) }.getOrNull() ?: return
+        if (sha256Hex(gz) != remoteSha) return // release moved under us; next open retries
+        val parsed = parse(gz) ?: return
+        synchronized(lock) {
+            runCatching {
+                indexGzFile.writeBytes(gz)
+                metaFile.writeText(metaText, Charsets.UTF_8)
+            }
+            index = parsed
+        }
+    }
+
+    private fun seedBytes(): ByteArray? = runCatching {
+        appContext.assets.open(SEED_ASSET).use { it.readBytes() }
+    }.getOrNull()
+
+    /** Cold start with no local copy: parallel meta+gz, one round trip total. */
+    private fun coldLoad(): CatalogIndex? {
+        val now = System.currentTimeMillis()
+        if (now - lastNetAttemptMs < netRetryIntervalMs) return null
+        lastNetAttemptMs = now
+
+        var metaBytes: ByteArray? = null
+        var gzBytes: ByteArray? = null
+        val t1 = Thread { metaBytes = runCatching { httpGet(META_URL) }.getOrNull() }
+        val t2 = Thread { gzBytes = runCatching { httpGet(INDEX_GZ_URL) }.getOrNull() }
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+        val remoteSha = metaBytes?.let { metaSha(it.toString(Charsets.UTF_8)) } ?: return null
+        val gz = gzBytes ?: return null
+        if (sha256Hex(gz) != remoteSha) return null // changed under us; retry next call
+        val parsed = parse(gz) ?: return null
+        runCatching {
+            indexGzFile.writeBytes(gz)
+            metaBytes?.let { metaFile.writeText(it.toString(Charsets.UTF_8), Charsets.UTF_8) }
+        }
+        return parsed
+    }
 
     private fun parse(gzBytes: ByteArray): CatalogIndex? = runCatching {
         val json = gunzip(gzBytes)
@@ -129,6 +190,8 @@ class CatalogRepository(context: Context) {
         const val SOUND_FONT_URL = "$RELEASE_BASE/basic.ksf"
         /** APK-internal copy of the same file; CI populates app/src/main/assets. */
         const val SOUND_FONT_ASSET = "basic.ksf"
+        /** APK-internal seed of index.json.gz; CI populates + hash-verifies it. */
+        const val SEED_ASSET = "index.json.gz"
 
         fun gunzip(bytes: ByteArray): ByteArray {
             val inp = java.util.zip.GZIPInputStream(bytes.inputStream())
